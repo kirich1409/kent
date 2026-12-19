@@ -161,7 +161,7 @@ export function createChatApi(transport: RpcTransport): ChatApi {
       );
       return transcriptPage(requireUnarySuccess(method, result).transcript, sessionId);
     },
-    subscribeTranscript(target, reportOverflow) {
+    subscribeTranscript(target, reportOverflow, onServerIdentity) {
       return subscriptionStream<ChatTranscriptObservation>((emit) => {
         const sessionID = target.sessionID;
         const method = StreamService.method.subscribe;
@@ -169,6 +169,7 @@ export function createChatApi(transport: RpcTransport): ChatApi {
           method,
           request: create(method.input, { sessionId: { value: { case: "sessionId", value: sessionID } } }),
           attachment: { sessionID },
+          ...(onServerIdentity === undefined ? {} : { onServerIdentity }),
           establishmentTimeoutMs: null,
           eventDescriptor: MessageSchema,
           completionDescriptor: StreamCompletionSchema,

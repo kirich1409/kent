@@ -16,7 +16,7 @@ cc = "1"
 
 [dependencies]
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
@@ -36,6 +36,11 @@ tauri-plugin-process = "2"
 tauri-plugin-store = "2"
 tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["sync", "fs", "io-util", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process"] }
+tokio = { version = "1", features = ["net", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3.1"
@@ -58,4 +63,5 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+flate2 = "1.1.9"
 tauri = { version = "2", features = ["test"] }

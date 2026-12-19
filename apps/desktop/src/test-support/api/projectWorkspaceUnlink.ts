@@ -2,6 +2,7 @@ import { create } from "@app/server-api-contract";
 import {
   ConnectionService,
   HandshakeResultSchema,
+  PathSyntax,
 } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ProjectCatalogService } from "@app/server-api-contract/gen/kent/api/project/project_pb";
 import { binaryAck, binaryAckUnvalidated } from "./rpcFrames";
@@ -27,6 +28,7 @@ export async function respondToWorkspaceUnlink(
             protocolVersion: input.protocolVersion,
             serverId: "server-1",
             pid: 1,
+            pathSyntax: PathSyntax.POSIX,
           },
         },
       },

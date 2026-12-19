@@ -30,6 +30,7 @@ import type {
   RpcDedicatedCallOptions,
   RpcSubscription,
   RpcTransport,
+  ObservedServerIdentity,
   ProjectAttachment,
   SessionAttachment,
   SessionAttachmentTarget,
@@ -49,6 +50,8 @@ type PendingRequest = PendingRequestBase &
     complete(response: ReturnType<typeof decodeDescriptorResponse>): void;
   }>;
 
+type ControlConnection = Readonly<{ socket: WebSocket; identity: ObservedServerIdentity }>;
+
 export function createRpcTransport(
   endpoint: string,
   reportInvalidResponse: (error: unknown) => void,
@@ -60,8 +63,8 @@ export function createRpcTransport(
 class RpcWebSocketTransport implements RpcTransport {
   #endpoint: string;
   #expectedRootId: string;
-  #socket: WebSocket | null = null;
-  #opening: Promise<WebSocket> | null = null;
+  #connection: ControlConnection | null = null;
+  #opening: Promise<ControlConnection> | null = null;
   #nextID = 1;
   #pending = new Map<string, PendingRequest>();
   #reportInvalidResponse: (error: unknown) => void;
@@ -82,8 +85,10 @@ class RpcWebSocketTransport implements RpcTransport {
         if (options?.signal !== undefined) {
           throw new TransportError("AbortSignal requires a dedicated operation descriptor.");
         }
-        const socket = await this.#open();
-        return this.#sendDescriptor(socket, method, request, options);
+        const { socket, identity } = await this.#open();
+        const result = await this.#sendDescriptor(socket, method, request, options);
+        options?.onServerIdentity?.(identity);
+        return result;
       }
       case "dedicated":
         return this.#withDedicatedSocket(options, async (socket, requestOptions) =>
@@ -150,7 +155,7 @@ class RpcWebSocketTransport implements RpcTransport {
   ): Promise<Result> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, options?.signal);
     try {
-      const setupAttachment = await setupSocket(
+      const { attachment, identity } = await setupSocket(
         socket,
         socketSetupOptions(this.#expectedRootId, options, attachmentTarget),
       );
@@ -159,7 +164,9 @@ class RpcWebSocketTransport implements RpcTransport {
         options?.signal === undefined
           ? { timeoutMilliseconds: timeoutMs }
           : { timeoutMilliseconds: timeoutMs, signal: options.signal };
-      return await run(socket, requestOptions, setupAttachment);
+      const result = await run(socket, requestOptions, attachment);
+      options?.onServerIdentity?.(identity);
+      return result;
     } finally {
       socket.close();
     }
@@ -173,10 +180,11 @@ class RpcWebSocketTransport implements RpcTransport {
     const controller = new AbortController();
     const { handler } = input;
     void this.#openSubscription(
-      async (socket) =>
+      async (socket, identity) =>
         runSocketDescriptorSubscription({
-          socket,
           ...input,
+          socket,
+          identity,
           signal: controller.signal,
         }),
       handler.onError,
@@ -190,9 +198,9 @@ class RpcWebSocketTransport implements RpcTransport {
     };
   }
 
-  async #open(): Promise<WebSocket> {
-    if (this.#socket?.readyState === WebSocket.OPEN) {
-      return this.#socket;
+  async #open(): Promise<ControlConnection> {
+    if (this.#connection?.socket.readyState === WebSocket.OPEN) {
+      return this.#connection;
     }
     if (this.#opening !== null) {
       return this.#opening;
@@ -205,7 +213,7 @@ class RpcWebSocketTransport implements RpcTransport {
     }
   }
 
-  async #connectControl(): Promise<WebSocket> {
+  async #connectControl(): Promise<ControlConnection> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs);
     socket.addEventListener("message", (event) => {
       this.#handleControlMessage(event);
@@ -217,16 +225,17 @@ class RpcWebSocketTransport implements RpcTransport {
       this.#handleControlError();
     });
     try {
-      await setupSocket(socket, {
+      const { identity } = await setupSocket(socket, {
         timeoutMilliseconds: rpcRequestTimeoutMs,
         expectedRootId: this.#expectedRootId,
       });
+      const connection = { socket, identity };
+      this.#connection = connection;
+      return connection;
     } catch (error) {
       socket.close();
       throw error;
     }
-    this.#socket = socket;
-    return socket;
   }
 
   async #sendDescriptor<Method extends DescMethod>(
@@ -322,12 +331,12 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   #handleControlClose(): void {
-    this.#socket = null;
+    this.#connection = null;
     this.#rejectAll(new TransportError("Kent service connection closed."));
   }
 
   #handleControlError(): void {
-    this.#socket = null;
+    this.#connection = null;
     this.#rejectAll(new TransportError("Kent service connection failed."));
   }
 
@@ -343,7 +352,7 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   async #openSubscription(
-    run: (socket: WebSocket) => Promise<void>,
+    run: (socket: WebSocket, identity: ObservedServerIdentity) => Promise<void>,
     onError: (error: Error) => void,
     signal: AbortSignal,
     attachmentTarget?: DescriptorSubscriptionInput<DescMethod, DescMessage, DescMessage>["attachment"],
@@ -360,7 +369,7 @@ class RpcWebSocketTransport implements RpcTransport {
 
   async #withSubscriptionSocket(
     signal: AbortSignal,
-    run: (socket: WebSocket) => Promise<void>,
+    run: (socket: WebSocket, identity: ObservedServerIdentity) => Promise<void>,
     attachmentTarget?: DescriptorSubscriptionInput<DescMethod, DescMessage, DescMessage>["attachment"],
   ): Promise<void> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, signal);
@@ -369,7 +378,7 @@ class RpcWebSocketTransport implements RpcTransport {
     };
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const attachment = await setupSocket(
+      const { attachment, identity } = await setupSocket(
         socket,
         socketSetupOptions(this.#expectedRootId, { signal }, attachmentTarget),
       );
@@ -377,7 +386,7 @@ class RpcWebSocketTransport implements RpcTransport {
         if ("sessionID" in attachmentTarget) requireSessionAttachment(attachment, attachmentTarget);
         else requireProjectAttachment(attachment, attachmentTarget);
       }
-      await run(socket);
+      await run(socket, identity);
     } finally {
       signal.removeEventListener("abort", abort);
       socket.close();

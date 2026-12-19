@@ -9,7 +9,10 @@ import {
   type MessageShape,
   type MessageValidType,
 } from "@app/server-api-contract";
-import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
+import {
+  ConnectionService,
+  PathSyntax,
+} from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
   binaryFrameBytes,
   binaryFramePayload,
@@ -24,6 +27,7 @@ import { requireProjectAttachment } from "./chatAttachment";
 import { handleDescriptorSubscriptionFailure, InvalidTranscriptEventError } from "./subscriptionErrors";
 import type {
   DescriptorSubscriptionInput,
+  ObservedServerIdentity,
   ProjectAttachment,
   SessionAttachment,
   SessionAttachmentTarget,
@@ -118,6 +122,7 @@ export async function runSocketDescriptorSubscription<
     Readonly<{
       socket: WebSocket;
       signal: AbortSignal;
+      identity: ObservedServerIdentity;
     }>,
 ): Promise<void> {
   const { socket, method, request, eventDescriptor, completionDescriptor, onStart, handler, signal } = input;
@@ -159,8 +164,12 @@ export async function runSocketDescriptorSubscription<
       onStart(completeDescriptorResponse(method, correlation, response));
       acknowledged = true;
       if (timeout !== null) clearTimeout(timeout);
-      if (!terminal) handler.onOpen?.();
-      else finish(completionFailure);
+      if (terminal) {
+        finish(completionFailure);
+      } else {
+        input.onServerIdentity?.(input.identity);
+        handler.onOpen?.();
+      }
     };
     const handleNotification = (
       notification: Readonly<{ operation: string; payload?: Uint8Array | undefined }>,
@@ -274,7 +283,12 @@ export async function setupSocket(
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>;
   }>,
-): Promise<ProjectAttachment | SessionAttachment | null> {
+): Promise<
+  Readonly<{
+    identity: ObservedServerIdentity;
+    attachment: ProjectAttachment | SessionAttachment | null;
+  }>
+> {
   const requestOptions =
     options.signal === undefined
       ? { timeoutMilliseconds: options.timeoutMilliseconds }
@@ -285,9 +299,7 @@ export async function setupSocket(
     create(ConnectionService.method.handshake.input, { protocolVersion }),
     requestOptions,
   );
-  requireDescriptorSuccess(ConnectionService.method.handshake, handshake);
-  const identity = handshake.outcome.case === "success" ? handshake.outcome.value.identity : undefined;
-  assertReportedRoot(identity?.persistenceRootId, options.expectedRootId);
+  const identity = observeHandshake(handshake, options.expectedRootId);
   let attachment: ProjectAttachment | SessionAttachment | null = null;
   if (options.projectSelector !== undefined) {
     const request = create(ConnectionService.method.attachProject.input, {
@@ -319,9 +331,27 @@ export async function setupSocket(
     if (options.sessionID !== attached.sessionID) {
       throw new TransportError("Session attachment does not match its requested Session.");
     }
-    return attached;
+    return { identity, attachment: attached };
   }
-  return attachment;
+  return { identity, attachment };
+}
+
+export function observeHandshake(
+  handshake: MessageShape<typeof ConnectionService.method.handshake.output>,
+  expectedRootId: string,
+): ObservedServerIdentity {
+  requireDescriptorSuccess(ConnectionService.method.handshake, handshake);
+  const identity = handshake.outcome.case === "success" ? handshake.outcome.value.identity : undefined;
+  assertReportedRoot(identity?.persistenceRootId, expectedRootId);
+  switch (identity?.pathSyntax) {
+    case PathSyntax.POSIX:
+      return { persistenceRootId: identity.persistenceRootId ?? null, pathSyntax: "posix" };
+    case PathSyntax.WINDOWS:
+      return { persistenceRootId: identity.persistenceRootId ?? null, pathSyntax: "windows" };
+    case PathSyntax.UNSPECIFIED:
+    case undefined:
+      throw new ContractError("The server did not report its path syntax.");
+  }
 }
 
 function projectAttachmentFromResult(

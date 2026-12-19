@@ -23,8 +23,10 @@ export function useChatClipboard() {
     const observer = new MutationObserver(client, {
       mutationFn: async (input: HTMLTextAreaElement) => {
         if (read === null) return;
-        const text = await read();
-        if (text !== null) insertTextAtSelection(input, text);
+        const paste = await read();
+        if (paste.kind !== "empty") {
+          insertTextAtSelection(input, paste.kind === "image" ? paste.path : paste.text);
+        }
       },
       retry: false,
       networkMode: "always",

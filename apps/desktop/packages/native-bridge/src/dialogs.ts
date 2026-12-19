@@ -20,6 +20,7 @@ export type NativeDialogOpenResult = "created" | "reused";
 
 export async function openNativeDialogWindow(
   options: NativeDialogWindowOptions,
+  nativeFileDropsEnabled: boolean,
 ): Promise<NativeDialogOpenResult> {
   const url = routeWithParams(options.route, options.params);
   const label = options.label.startsWith("native-dialog-") ? options.label : `native-dialog-${options.label}`;
@@ -38,6 +39,7 @@ export async function openNativeDialogWindow(
       center: false,
       closable: true,
       decorations: true,
+      dragDropEnabled: nativeFileDropsEnabled,
       focus: false,
       height: placement.height,
       hiddenTitle: true,

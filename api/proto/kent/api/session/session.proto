@@ -8,6 +8,7 @@ import "google/protobuf/timestamp.proto";
 import "kent/api/auth/auth.proto";
 import "kent/api/runtime/runtime.proto";
 import "kent/api/server/server.proto";
+import "kent/api/session/screenshot.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/session_selector.proto";
 import "kent/api/shared/validation.proto";
@@ -167,6 +168,26 @@ message IdentityLocationResult {
 }
 
 service ReadService {
+  rpc ResolveScreenshotSource(ScreenshotSourceRequest) returns (ScreenshotSourceResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER
+      scope_policy: SCOPE_POLICY_SESSION_ACTIVE_PROJECT
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+
+  rpc VerifyScreenshotLocalAccess(VerifyScreenshotLocalAccessRequest) returns (VerifyScreenshotLocalAccessResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_DEDICATED
+    };
+  }
+
   rpc ResolveViewedImageOriginalSource(ViewedImageOriginalSourceRequest) returns (ViewedImageOriginalSourceResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY

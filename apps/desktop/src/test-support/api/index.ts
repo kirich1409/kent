@@ -60,7 +60,7 @@ export {
 } from "./mockWebSocket";
 export { processObservationFixture, processObservationFixtureRoute } from "./processFixtures";
 export { createRpcTransport } from "@/api/composition";
-export { binaryAck, binaryAckUnvalidated } from "./rpcFrames";
+export { binaryAck, binaryAckUnvalidated, handshakeResult, screenshotFileIdentity } from "./rpcFrames";
 export { respondToWorkspaceUnlink } from "./projectWorkspaceUnlink";
 
 export function branchCleanupOutcomeFixture(
@@ -80,6 +80,7 @@ type FakeDescriptorRoute = Readonly<{
   result?: Message;
   error?: Error;
   resultFactory?: (request: Message, callIndex: number) => Message | Promise<Message>;
+  serverIdentity?: Parameters<NonNullable<RpcDedicatedCallOptions["onServerIdentity"]>>[0];
 }>;
 
 type FakeDescriptorSubscriptionRoute = Readonly<{
@@ -393,7 +394,9 @@ export class FakeRpcTransport implements RpcTransport {
       throw new Error(`Missing fake descriptor result: ${operation}`);
     }
     const payload = encode(route.descriptor.output, result);
-    return decode<Method["output"]>(descriptor.output, payload);
+    const decoded = decode<Method["output"]>(descriptor.output, payload);
+    if (route.serverIdentity !== undefined) options?.onServerIdentity?.(route.serverIdentity);
+    return decoded;
   }
 
   subscribeDescriptor<

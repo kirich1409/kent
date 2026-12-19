@@ -5,6 +5,11 @@ export type RpcSubscription = Readonly<{
   close(): void;
 }>;
 
+export type ObservedServerIdentity = Readonly<{
+  persistenceRootId: string | null;
+  pathSyntax: "posix" | "windows";
+}>;
+
 export type DescriptorSubscriptionHandler<Event, Completion> = Readonly<{
   onOpen?(): void;
   onEvent(event: Event): void;
@@ -27,12 +32,14 @@ export type DescriptorSubscriptionInput<
     MessageValidType<CompletionDescriptor>
   >;
   attachment?: SessionAttachmentTarget | ChatProjectTarget;
+  onServerIdentity?(identity: ObservedServerIdentity): void;
   establishmentTimeoutMs?: number | null;
   transcriptRejection?: Readonly<{ onInvalidEvent(error: Error): void }>;
 }>;
 
 export type RpcCallOptions = Readonly<{
   timeoutMs?: number | null;
+  onServerIdentity?(identity: ObservedServerIdentity): void;
 }>;
 
 export type RpcDedicatedCallOptions = RpcCallOptions &

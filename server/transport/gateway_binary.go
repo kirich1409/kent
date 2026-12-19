@@ -327,6 +327,7 @@ func invokeBinaryHandshake(
 	if g.identity.PersistenceRootID != "" {
 		identity.PersistenceRootId = &g.identity.PersistenceRootID
 	}
+	identity.PathSyntax = serverPathSyntax()
 	return &connectionpb.HandshakeSuccess{Identity: identity}, nil
 }
 

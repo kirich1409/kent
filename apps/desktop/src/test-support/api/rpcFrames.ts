@@ -1,5 +1,6 @@
 import { toBinary } from "@bufbuild/protobuf";
 import {
+  create,
   decodeEnvelope,
   encode,
   encodeEnvelope,
@@ -7,18 +8,46 @@ import {
   type DescMethod,
   type MessageShape,
 } from "@app/server-api-contract";
+import {
+  ConnectionService,
+  PathSyntax,
+} from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
+import { protocolVersion } from "@/api/composition";
 import { z } from "zod";
+
+export function handshakeResult(persistenceRootId?: string, pathSyntax = PathSyntax.POSIX) {
+  return create(ConnectionService.method.handshake.output, {
+    outcome: {
+      case: "success",
+      value: {
+        identity: {
+          protocolVersion,
+          serverId: "test-kent",
+          pid: 23,
+          pathSyntax,
+          ...(persistenceRootId === undefined ? {} : { persistenceRootId }),
+        },
+      },
+    },
+  });
+}
+
+export const screenshotFileIdentity = {
+  device: { high: 0xfedcba98, low: 0x7ffffff1 },
+  inode: { high: 0x00200000, low: 0x00000001 },
+} as const;
 
 export function binaryAck<Method extends DescMethod>(
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>,
   sentIndex: number,
   method: Method,
   response: Readonly<{
     result: MessageShape<Method["output"]>;
     operation?: string;
+    correlation?: string;
   }>,
 ): void {
   writeBinaryAck({
@@ -26,6 +55,7 @@ export function binaryAck<Method extends DescMethod>(
     sentIndex,
     operation: operationName(method),
     responseOperation: response.operation,
+    responseCorrelation: response.correlation,
     payload: encode(method.output, response.result),
   });
 }
@@ -33,7 +63,7 @@ export function binaryAck<Method extends DescMethod>(
 export function binaryAckUnvalidated<Method extends DescMethod>(
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>,
   sentIndex: number,
   method: Method,
@@ -47,6 +77,7 @@ export function binaryAckUnvalidated<Method extends DescMethod>(
     sentIndex,
     operation: operationName(method),
     responseOperation: response.operation,
+    responseCorrelation: undefined,
     payload: toBinary(method.output, response.result),
   });
 }
@@ -56,15 +87,17 @@ function writeBinaryAck({
   sentIndex,
   operation,
   responseOperation,
+  responseCorrelation,
   payload,
 }: Readonly<{
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>;
   sentIndex: number;
   operation: string;
   responseOperation: string | undefined;
+  responseCorrelation: string | undefined;
   payload: Uint8Array;
 }>): void {
   const raw = socket.sent[sentIndex];
@@ -87,7 +120,7 @@ function writeBinaryAck({
       case: "result",
       value: {
         operation: responseOperation ?? operation,
-        correlation: call.value.correlation,
+        correlation: responseCorrelation ?? call.value.correlation,
         payload,
       },
     },

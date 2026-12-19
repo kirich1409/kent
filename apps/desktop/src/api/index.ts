@@ -11,6 +11,7 @@ export {
   type SpeechFailureKind,
 } from "./speech";
 export type { ApiService, ApiSubscription } from "./apiService";
+export type { ObservedServerIdentity } from "./transport";
 export { projectUpdateViolations } from "./projectValidation";
 export { taskCreateTitleViolations } from "./taskValidation";
 export type {

@@ -484,6 +484,7 @@ func acceptRemoteHandshake(t *testing.T, ws *websocket.Conn) {
 					ProtocolVersion: protocol.Version,
 					ServerId:        "server-1",
 					Pid:             1,
+					PathSyntax:      connectionpb.PathSyntax_PATH_SYNTAX_POSIX,
 				},
 			},
 		},

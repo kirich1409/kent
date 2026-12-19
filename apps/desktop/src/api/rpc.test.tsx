@@ -28,8 +28,10 @@ import {
   AttachSessionResultSchema,
   ConnectionService,
   HandshakeResultSchema,
+  PathSyntax,
 } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ReadService as SessionReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
+import { ScreenshotSourceKind } from "@app/server-api-contract/gen/kent/api/session/screenshot_pb";
 import {
   GetReadinessResultSchema,
   ServerNotReadyDetailsSchema,
@@ -47,6 +49,7 @@ import { WorktreeError } from "./clientWorktree";
 import { ApiClient } from "./client";
 import {
   binaryAck,
+  handshakeResult,
   installMockWebSocket,
   MockWebSocket,
   mockRpcWebSockets,
@@ -158,6 +161,34 @@ describe("RpcWebSocketTransport", () => {
     expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(sockets).toHaveLength(1);
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
+  });
+
+  it("reports the handshake identity of the connection that answered screenshot Resolve", async () => {
+    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+    const method = SessionReadService.method.resolveScreenshotSource;
+    const onServerIdentity = vi.fn();
+    const resolution = transport.callDescriptor(
+      method,
+      create(method.input, {
+        sessionId: { value: { case: "sessionId", value: "123e4567-e89b-42d3-a456-426614174000" } },
+        path: "/workspace/screenshot.png",
+        kind: ScreenshotSourceKind.COPY,
+      }),
+      { onServerIdentity },
+    );
+    const socket = sockets[0] ?? failTest("control socket missing");
+    const rootId = "09792206a1970a7d";
+    await setupMockSocket(socket, handshakeResult(rootId));
+    expect(onServerIdentity).not.toHaveBeenCalled();
+    const result = create(method.output, {
+      outcome: {
+        case: "success",
+        value: { source: { case: "bodySource", value: { url: "/session-screenshot?source=copy" } } },
+      },
+    });
+    binaryAck(socket, 1, method, { result });
+    expect(await resolution).toEqual(result);
+    expect(onServerIdentity.mock.calls).toEqual([[{ persistenceRootId: rootId, pathSyntax: "posix" }]]);
   });
 
   it("runs dedicated calls on a one-use socket without disturbing the control socket", async () => {
@@ -695,6 +726,7 @@ describe("RpcWebSocketTransport", () => {
     const onEvent = vi.fn();
     const onError = vi.fn();
     const onOpen = vi.fn();
+    const onServerIdentity = vi.fn();
     const subscription = observeTranscript(
       createChatApi(transport),
       {
@@ -702,11 +734,19 @@ describe("RpcWebSocketTransport", () => {
         sessionID,
       },
       { onEvent, onError, onOpen, onComplete: vi.fn() },
+      onServerIdentity,
     );
     const socket = sockets[0] ?? failTest("Transcript socket missing.");
-    await prepareTranscriptSocket(socket, sessionID);
+    const rootId = "09792206a1970a7d";
+    await prepareTranscriptSocket(
+      socket,
+      sessionID,
+      "project-1",
+      handshakeResult(rootId, PathSyntax.WINDOWS),
+    );
     vi.advanceTimersByTime(60_000);
     expect(onOpen).not.toHaveBeenCalled();
+    expect(onServerIdentity).not.toHaveBeenCalled();
     binaryAck(socket, 2, StreamService.method.subscribe, {
       result: create(StreamService.method.subscribe.output, {
         outcome: { case: "success", value: {} },
@@ -714,6 +754,7 @@ describe("RpcWebSocketTransport", () => {
     });
     await subscription.flush();
     expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onServerIdentity.mock.calls).toEqual([[{ persistenceRootId: rootId, pathSyntax: "windows" }]]);
     // Sequence without the required Event is an invalid expected event, not a bad envelope.
     binaryNotification(socket, StreamService.method.event, Uint8Array.of(8, 2));
     binaryNotification(
@@ -901,15 +942,20 @@ describe("RpcWebSocketTransport", () => {
   });
 });
 
-async function setupMockSocket(socket: MockWebSocket): Promise<void> {
+async function setupMockSocket(socket: MockWebSocket, handshake = handshakeResult()): Promise<void> {
   socket.open();
   await waitForMockWebSocketSent(socket, 1);
-  ack(socket, 0);
+  binaryAck(socket, 0, ConnectionService.method.handshake, { result: handshake });
   await waitForMockWebSocketSent(socket, 2);
 }
 
-async function prepareTranscriptSocket(socket: MockWebSocket, sessionID: string, projectID = "project-1") {
-  await setupMockSocket(socket);
+async function prepareTranscriptSocket(
+  socket: MockWebSocket,
+  sessionID: string,
+  projectID = "project-1",
+  handshake = handshakeResult(),
+) {
+  await setupMockSocket(socket, handshake);
   binaryAck(socket, 1, ConnectionService.method.attachSession, {
     result: create(AttachSessionResultSchema, {
       outcome: {
@@ -1067,22 +1113,6 @@ function handshakeProtocolMismatchAck(socket: MockWebSocket, sentIndex: number):
 function ackHandshakeRoot(socket: MockWebSocket, sentIndex: number, rootId: string): void {
   binaryAck(socket, sentIndex, ConnectionService.method.handshake, {
     result: handshakeResult(rootId),
-  });
-}
-
-function handshakeResult(persistenceRootId?: string) {
-  return create(HandshakeResultSchema, {
-    outcome: {
-      case: "success",
-      value: {
-        identity: {
-          protocolVersion: "126",
-          serverId: "server-1",
-          pid: 1,
-          ...(persistenceRootId === undefined ? {} : { persistenceRootId }),
-        },
-      },
-    },
   });
 }
 

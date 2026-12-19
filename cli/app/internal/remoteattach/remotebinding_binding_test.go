@@ -201,6 +201,7 @@ func serveRemoteBindingBinary(
 			ProtocolVersion: protocol.Version,
 			ServerId:        "binding-test",
 			Pid:             1,
+			PathSyntax:      connectionpb.PathSyntax_PATH_SYNTAX_POSIX,
 		}
 		if options.rootID != "" {
 			identity.PersistenceRootId = &options.rootID

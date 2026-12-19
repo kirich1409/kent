@@ -255,6 +255,9 @@ func startGatewayRPC(deps transport.GatewayDependencies, listenCfg config.App) (
 	errCh := make(chan error, len(listeners))
 	for _, listener := range listeners {
 		httpServer := &http.Server{Handler: mux}
+		if _, ok := listener.Addr().(*net.UnixAddr); ok {
+			httpServer.ConnContext = transport.ScreenshotLocalConnContext
+		}
 		httpServers = append(httpServers, httpServer)
 		go func(server *http.Server, frontend net.Listener) {
 			serveErr := server.Serve(frontend)
@@ -327,6 +330,7 @@ func buildServerMux(deps transport.GatewayDependencies, identity protocol.Server
 	})
 	mux.Handle(protocol.RPCPath, gateway.Handler())
 	mux.Handle(transport.ViewedImageBodyPath, gateway.ViewedImageHandler())
+	mux.Handle(transport.ScreenshotBodyPath, gateway.ScreenshotHandler())
 	mux.Handle(transport.SpeechUploadPath, gateway.SpeechHandler())
 	return mux
 }

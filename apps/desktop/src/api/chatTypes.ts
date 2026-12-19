@@ -3,6 +3,7 @@ import type { SessionCategory } from "./models";
 import type * as Stream from "effect/Stream";
 import type { PendingPrompt } from "./promptModels";
 import type { PromptAnswerBatchInput, PromptAnswerBatchResponse } from "./clientInputs";
+import type { ObservedServerIdentity } from "./transport";
 import type {
   ChatGoalFact,
   ChatGoalMutationResult,
@@ -264,6 +265,7 @@ export type ChatApi = Readonly<{
   subscribeTranscript(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,
+    onServerIdentity?: (identity: ObservedServerIdentity) => void,
   ): Stream.Stream<ChatTranscriptObservation>;
   subscribeGoal(
     target: ChatSessionTarget,
