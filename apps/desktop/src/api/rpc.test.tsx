@@ -28,6 +28,7 @@ import {
   AttachSessionResultSchema,
   ConnectionService,
   HandshakeResultSchema,
+  PathSyntax,
 } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ReadService as SessionReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import {
@@ -1079,6 +1080,7 @@ function handshakeResult(persistenceRootId?: string) {
           protocolVersion: "126",
           serverId: "server-1",
           pid: 1,
+          pathSyntax: PathSyntax.POSIX,
           ...(persistenceRootId === undefined ? {} : { persistenceRootId }),
         },
       },

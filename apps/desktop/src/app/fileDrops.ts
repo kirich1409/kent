@@ -14,9 +14,9 @@ export function useWindowFileDrops({ nativeBridge, logger }: AppServices): void 
         nativeBridge.window
           .fileDrops(async () => logger.reportObservationOverflow("file-drop"))
           .pipe(
-            Stream.runForEach((paths) =>
+            Stream.runForEach((files) =>
               Effect.sync(() => {
-                insertFilePaths(paths);
+                if (files.length > 0) insertDroppedText(files.map((file) => file.path).join(" "));
               }),
             ),
             Effect.catch((error) =>
@@ -66,10 +66,6 @@ export function useWindowFileDrops({ nativeBridge, logger }: AppServices): void 
       document.removeEventListener("drop", handleDragEvent, true);
     };
   }, []);
-}
-
-function insertFilePaths(paths: readonly string[]): void {
-  if (paths.length > 0) insertDroppedText(paths.join(" "));
 }
 
 function insertDroppedText(text: string): void {

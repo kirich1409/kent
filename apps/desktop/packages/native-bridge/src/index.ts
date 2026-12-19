@@ -12,10 +12,34 @@ export type {
 } from "./speech";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import type * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
+import {
+  createTauriScreenshotBridge,
+  type NativeClipboardPaste,
+  type NativeDroppedFile,
+  type NativeScreenshotBridge,
+} from "./screenshots";
+export type {
+  NativeClipboardPaste,
+  NativeDroppedFile,
+  NativeLocalScreenshot,
+  NativeScreenshotBridge,
+  NativeScreenshotFailure,
+  NativeScreenshotFileIdentity,
+  NativeScreenshotHandle,
+  NativeScreenshotLocalAction,
+  NativeScreenshotLocalOutcome,
+  NativeScreenshotProof,
+  NativeScreenshotProofFrames,
+  NativeScreenshotProofRequest,
+  NativeScreenshotSource,
+  ScreenshotDraftGrant,
+  ScreenshotDraftOffer,
+  ScreenshotDraftScope,
+} from "./screenshots";
 
 import {
   openNativeDialogWindow,
@@ -102,9 +126,10 @@ export {
 
 export type NativeBridge = Readonly<{
   speech: NativeSpeechBridge | null;
+  screenshots: NativeScreenshotBridge | null;
   capabilities: NativeCapabilityState;
   clipboard: Readonly<{
-    paste: (() => Promise<string | null>) | null;
+    paste: (() => Promise<NativeClipboardPaste>) | null;
     writeText(value: string): Promise<void>;
     readText(): Promise<string>;
   }>;
@@ -135,7 +160,7 @@ export type NativeBridge = Readonly<{
       reportOverflow: NativeOverflowReporter,
     ): Stream.Stream<NativeMainNavigation, Error>;
     focusChanges(reportOverflow: NativeOverflowReporter): Stream.Stream<boolean, Error>;
-    fileDrops(reportOverflow: NativeOverflowReporter): Stream.Stream<readonly string[], Error>;
+    fileDrops(reportOverflow: NativeOverflowReporter): Stream.Stream<readonly NativeDroppedFile[], Error>;
     setCurrentGlassTint(tint: NativeWindowGlassTint | null): Promise<NativeWindowGlassStatus>;
   }>;
   dialogs: Readonly<{
@@ -156,6 +181,7 @@ export type NativeMainNavigation =
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
+const droppedFilesEvent = "app://dropped-files";
 
 const nativeWindowGlassTintChannels = ["red", "green", "blue", "alpha"] as const;
 
@@ -188,6 +214,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
   const browserWindowFocus = createBrowserWindowFocusControls();
   return {
     speech: null,
+    screenshots: null,
     capabilities,
     clipboard: {
       paste: null,
@@ -260,11 +287,13 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
 export function createTauriNativeBridge(platform: NativePlatform = "unknown"): NativeBridge {
   const capabilities = createTauriCapabilities(platform);
   const tauriWindowFocus = createTauriWindowFocusControls();
+  const nativeFileDropsEnabled = platform !== "windows";
   return {
     speech: createTauriSpeechBridge(),
+    screenshots: createTauriScreenshotBridge(),
     capabilities,
     clipboard: {
-      paste: async () => invoke<string | null>("paste_clipboard"),
+      paste: async () => invoke<NativeClipboardPaste>("paste_clipboard"),
       async writeText(value: string): Promise<void> {
         await writeText(value);
       },
@@ -327,12 +356,13 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       focusChanges: tauriWindowFocus.focusChanges,
       fileDrops: (reportOverflow) =>
         nativeObservation(async (handler) => {
-          if (platform === "windows") return () => undefined;
-          return getCurrentWebview().onDragDropEvent((event) => {
-            if (event.payload.type === "drop") {
-              handler(event.payload.paths);
-            }
-          });
+          if (!nativeFileDropsEnabled) return () => undefined;
+          return getCurrentWebviewWindow().listen<readonly NativeDroppedFile[]>(
+            droppedFilesEvent,
+            (event) => {
+              handler(event.payload);
+            },
+          );
         }, reportOverflow),
       async setCurrentGlassTint(tint: NativeWindowGlassTint | null): Promise<NativeWindowGlassStatus> {
         validateNativeWindowGlassTint(tint);
@@ -344,7 +374,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     },
     dialogs: {
       async openWindow(options: NativeDialogWindowOptions): Promise<NativeDialogOpenResult> {
-        return openNativeDialogWindow(options);
+        return openNativeDialogWindow(options, nativeFileDropsEnabled);
       },
     },
   };

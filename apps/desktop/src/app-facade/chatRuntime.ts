@@ -288,7 +288,12 @@ export function createChatRuntimeModel(
     retryTranscriptObservation,
     resolvePendingPrompts,
     replacePendingPrompts,
-    transcript: { dispatch: transcript.dispatch, jump: transcript.jump },
+    transcript: {
+      dispatch: transcript.dispatch,
+      jump: transcript.jump,
+      screenshotSource: transcript.screenshotSource,
+      selectScreenshotSource: transcript.selectScreenshotSource,
+    },
   } as const;
 }
 

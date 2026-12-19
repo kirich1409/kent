@@ -23,6 +23,13 @@
 - Session-scoped operations, including Session attention, pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
 - The global Desktop attention stream must not introduce a parallel transport or fallback decoding for any operation.
 
+## Session Screenshots
+
+- Kent must serve screenshot reads from the selected Session's server filesystem. Each thumbnail, original and copy request must pass authentication, protocol-version and Session access checks. These are data-only reads. A reader leaving must end only that reader's delivery.
+- For every read, Kent must require a regular file within the Session's current Execution Target Root after resolving symbolic links. Kent must apply this boundary to the file it actually reads. The Session's current root alone defines the allowed area, independently of Runtime trust and Tool Approvals. An unavailable root or an absolute path outside it must fail within the read. Kent must use the supplied absolute location even for historical messages.
+- Kent must validate the requested [screenshot format](desktop-gui.md#screenshot-viewing) against the file content before serving image data. Kent must produce compressed thumbnails at the source. Explicit original reads and copies must stream the source file with bounded transfer memory. Image bodies may use authenticated streaming HTTP under the same checks. Normal API messages must use the standard transport.
+- Kent must distinguish missing files, access denial, invalid or unsupported image data, resource limits and read failures through typed outcomes. An out-of-scope request must report denial independently of the target's existence. Each new read must use the file available at that path at read time.
+
 ## Operations And Transport
 
 - Protobuf services and typed Kent method options own operation request types, response types, operation kind, and unary connection policy.

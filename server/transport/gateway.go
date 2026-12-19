@@ -233,7 +233,8 @@ func isNilGatewayDependencies(deps GatewayDependencies) bool {
 }
 
 func (g *Gateway) Handler() http.Handler {
-	return rpcwire.NewWebSocketTransport().Handler(g.handleConn)
+	wire := rpcwire.WebSocketTransport{Subprotocols: []string{ScreenshotProofSubprotocol}}
+	return wire.Handler(g.handleConn)
 }
 
 func (g *Gateway) ViewedImageHandler() http.Handler {
@@ -276,6 +277,7 @@ func (g *Gateway) handleConn(ctx context.Context, conn rpcwire.Conn) {
 		}
 	}()
 	state := &connectionState{}
+	screenshotProof := rpcwire.HasNegotiatedSubprotocol(connCtx, ScreenshotProofSubprotocol)
 	const ordinaryAdmissionLimit = 16
 	admission := make(chan struct{}, ordinaryAdmissionLimit)
 	var ordinary sync.WaitGroup
@@ -315,6 +317,17 @@ func (g *Gateway) handleConn(ctx context.Context, conn rpcwire.Conn) {
 				return
 			}
 			continue
+		}
+		if screenshotProof {
+			if request.binary != nil && isScreenshotVerify(request.binary.binding) {
+				g.serveBinaryRequest(conn, connCtx, state, *request.binary)
+			} else if request.binary != nil {
+				_ = sendTransportFailure(connCtx, conn, &sharedpb.TransportFailure{
+					Correlation: request.binary.call.Correlation,
+					Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_UNKNOWN_OPERATION,
+				})
+			}
+			return
 		}
 		schedule := g.gatewayRequestScheduleForEstablished(request)
 		if schedule.kind == gatewayRequestScheduleExclusive {

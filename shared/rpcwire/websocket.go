@@ -53,7 +53,16 @@ const (
 	webSocketMessageBytes            = 16 << 20
 )
 
-type WebSocketTransport struct{}
+type WebSocketTransport struct {
+	Subprotocols []string
+}
+
+type negotiatedSubprotocolKey struct{}
+
+func HasNegotiatedSubprotocol(ctx context.Context, expected string) bool {
+	subprotocol, ok := ctx.Value(negotiatedSubprotocolKey{}).(string)
+	return ok && subprotocol == expected
+}
 
 func NewWebSocketTransport() WebSocketTransport { return WebSocketTransport{} }
 
@@ -83,7 +92,7 @@ func (WebSocketTransport) Dial(ctx context.Context, endpoint Endpoint) (Conn, er
 	return newWebSocketConn(socket), nil
 }
 
-func (WebSocketTransport) Handler(handler func(context.Context, Conn)) http.Handler {
+func (t WebSocketTransport) Handler(handler func(context.Context, Conn)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		controller := http.NewResponseController(w)
 		if err := controller.SetWriteDeadline(time.Now().Add(webSocketHandshakeTimeout(r.Context()))); err != nil {
@@ -94,6 +103,7 @@ func (WebSocketTransport) Handler(handler func(context.Context, Conn)) http.Hand
 		socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			// Preserve the existing server's unrestricted Origin policy.
 			InsecureSkipVerify: true, CompressionMode: websocket.CompressionDisabled,
+			Subprotocols: t.Subprotocols,
 		})
 		// The deadline bounds the upgrade, never the connection's lifetime.
 		deadlineErr := controller.SetWriteDeadline(time.Time{})
@@ -107,7 +117,11 @@ func (WebSocketTransport) Handler(handler func(context.Context, Conn)) http.Hand
 		}
 		adapter := newWebSocketConn(socket)
 		defer adapter.Close()
-		handler(r.Context(), adapter)
+		ctx := r.Context()
+		if subprotocol := socket.Subprotocol(); subprotocol != "" {
+			ctx = context.WithValue(ctx, negotiatedSubprotocolKey{}, subprotocol)
+		}
+		handler(ctx, adapter)
 	})
 }
 

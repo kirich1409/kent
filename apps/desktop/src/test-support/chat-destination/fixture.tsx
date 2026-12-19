@@ -2,7 +2,7 @@ import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/cha
 import { render } from "@testing-library/react";
 import { vi } from "bun:test";
 import { MotionConfig } from "motion/react";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -18,6 +18,7 @@ import {
   worktreeBrowserFixtureRoute,
   workspaceWorktreeBrowserFixtureRoute,
   sessionSettingsSubscriptionRoute,
+  type FakeRoute,
 } from "@/test-support/api";
 import {
   ChatPromptPresenceProvider,
@@ -108,7 +109,12 @@ function renderDestination(
   {
     contextualContent,
     skipAnimations = true,
-  }: Readonly<{ contextualContent?: ReactNode; skipAnimations?: boolean }> = {},
+    Sidebar = TestChatSidebar,
+  }: Readonly<{
+    contextualContent?: ReactNode;
+    skipAnimations?: boolean;
+    Sidebar?: ChatSidebar | undefined;
+  }> = {},
 ) {
   const root = createRootRoute();
   const session = createRoute({
@@ -116,39 +122,69 @@ function renderDestination(
     path: "/projects/$projectId/sessions/$sessionId",
   });
   const router = createRouter({ history: createMemoryHistory(), routeTree: root.addChildren([session]) });
-  const view = render(
+  const content = (selected: ChatDestinationOpening) => (
     <RouterContextProvider router={router}>
       <TestAppProviders services={services} queryClient={client}>
-        <SidebarRootContext.Provider value={createTestSidebarController()}>
-          <SidebarShellContext.Provider value={createTestSidebarShell()}>
-            <SidebarRootOwner>
-              <ChatPromptPresenceProvider>
-                <MotionConfig skipAnimations={skipAnimations}>
-                  <ChatDestination opening={opening} navigation={navigation} />
-                  {contextualContent}
-                </MotionConfig>
-              </ChatPromptPresenceProvider>
-            </SidebarRootOwner>
-          </SidebarShellContext.Provider>
-        </SidebarRootContext.Provider>
+        <Sidebar>
+          <SidebarRootOwner>
+            <ChatPromptPresenceProvider>
+              <MotionConfig skipAnimations={skipAnimations}>
+                <ChatDestination
+                  key={selected.kind === "session" ? selected.sessionID : selected.projectID}
+                  opening={selected}
+                  navigation={navigation}
+                />
+                {contextualContent}
+              </MotionConfig>
+            </ChatPromptPresenceProvider>
+          </SidebarRootOwner>
+        </Sidebar>
       </TestAppProviders>
-    </RouterContextProvider>,
-    { reactStrictMode: true },
+    </RouterContextProvider>
   );
-  return { unmount: view.unmount, container: view.container, router };
+  const view = render(content(opening), { reactStrictMode: true });
+  return {
+    unmount: view.unmount,
+    container: view.container,
+    router,
+    select: (selected: ChatDestinationOpening) => {
+      view.rerender(content(selected));
+    },
+  };
+}
+
+type ChatSidebar = ComponentType<Readonly<{ children: ReactNode }>>;
+
+function TestChatSidebar({ children }: Readonly<{ children: ReactNode }>) {
+  return (
+    <SidebarRootContext.Provider value={createTestSidebarController()}>
+      <SidebarShellContext.Provider value={createTestSidebarShell()}>{children}</SidebarShellContext.Provider>
+    </SidebarRootContext.Provider>
+  );
 }
 
 function sessionWithPrompts(
   configure?: (services: TestAppServices) => void,
   selected: ChatDestinationOpening = { kind: "session", ...sessionTarget },
   contextualContent?: ReactNode,
-  skipAnimations = true,
+  supplied: Readonly<{
+    skipAnimations?: boolean;
+    routes?: readonly FakeRoute[];
+    nativeBridge?: TestAppServices["nativeBridge"];
+    endpoint?: string;
+    Sidebar?: ChatSidebar;
+  }> = {},
 ) {
-  const services = createTestServices([
-    worktreeBrowserFixtureRoute(),
-    workspaceWorktreeBrowserFixtureRoute(),
-    sessionSettingsSubscriptionRoute(),
-  ]);
+  const baseServices = createTestServices(
+    [
+      worktreeBrowserFixtureRoute(),
+      workspaceWorktreeBrowserFixtureRoute(),
+      sessionSettingsSubscriptionRoute(),
+      ...(supplied.routes ?? []),
+    ],
+    supplied.nativeBridge,
+  );
+  const services = { ...baseServices, endpoint: supplied.endpoint ?? baseServices.endpoint };
   const settings = vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
@@ -166,7 +202,11 @@ function sessionWithPrompts(
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockReturnValue(response.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   configure?.(services);
-  const view = renderDestination(services, client, selected, { contextualContent, skipAnimations });
+  const view = renderDestination(services, client, selected, {
+    contextualContent,
+    skipAnimations: supplied.skipAnimations ?? true,
+    Sidebar: supplied.Sidebar,
+  });
   return { ...view, services, handlers, settings, pending, answer, client, response };
 }
 

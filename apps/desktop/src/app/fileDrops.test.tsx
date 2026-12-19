@@ -6,14 +6,16 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import { createTestServices, startupRoutes } from "@/test-support/app-services";
+import { installBrowserSetRangeText } from "@/test-support/native-bridge";
 import { AppProviders } from "./AppProviders";
+import { createTauriNativeBridge, type NativeDroppedFile } from "@app/native-bridge";
 
 describe("window file drops", () => {
   it.each([true, false])(
     "inserts absolute paths at the input selection and updates React state (focused=%s)",
     async (focused) => {
       const services = createTestServices(startupRoutes);
-      let drop: ((paths: readonly string[]) => void) | undefined;
+      let drop: ((files: readonly NativeDroppedFile[]) => void) | undefined;
       vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
         Stream.callback((queue) =>
           Effect.sync(() => {
@@ -52,7 +54,7 @@ describe("window file drops", () => {
       if (focused) input.focus();
       input.setSelectionRange(7, 14);
       await act(async () => {
-        drop?.(["/tmp/my image.png"]);
+        drop?.(droppedFiles("/tmp/my image.png"));
       });
       await waitFor(() => {
         expect(input.value).toBe("before /tmp/my image.png after");
@@ -67,7 +69,7 @@ describe("window file drops", () => {
 
   it("ignores drops with several editable inputs and no focused editable input", async () => {
     const services = createTestServices(startupRoutes);
-    let drop: ((paths: readonly string[]) => void) | undefined;
+    let drop: ((files: readonly NativeDroppedFile[]) => void) | undefined;
     vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
       Stream.callback((queue) =>
         Effect.sync(() => {
@@ -91,19 +93,19 @@ describe("window file drops", () => {
     });
     const textarea = screen.getAllByRole<HTMLTextAreaElement>("textbox")[0];
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByRole("button").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByLabelText("read only").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByLabelText("numeric").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     expect(textarea?.value).toBe("unchanged");
     expect(screen.getByLabelText("read only")).toHaveValue("locked");
@@ -136,6 +138,54 @@ describe("window file drops", () => {
       expect(draft.value).toBe("draft /tmp/one.png /tmp/two.txt");
     });
   });
+
+  it.each([true, false])(
+    "discards a screenshot offer routed outside Chat, with a focused field=%s",
+    async (focused) => {
+      const base = createTestServices(startupRoutes);
+      const native = createTauriNativeBridge("macos").screenshots;
+      if (native === null) throw new Error("Missing Desktop screenshot bridge");
+      const discard = vi.fn(native.discardScreenshotDraftOffers).mockResolvedValue();
+      const claim = vi.fn(native.claimScreenshotDraftOffers);
+      const read = vi.fn(native.readScreenshotThumbnail);
+      const services = {
+        ...base,
+        nativeBridge: {
+          ...base.nativeBridge,
+          screenshots: {
+            ...native,
+            discardScreenshotDraftOffers: discard,
+            claimScreenshotDraftOffers: claim,
+            readScreenshotThumbnail: read,
+          },
+        },
+      };
+      const receive = await mountNativeDrops(
+        <>
+          <textarea aria-label="title" />
+          <textarea aria-label="details" />
+        </>,
+        services,
+      );
+      const [title, details] = screen.getAllByRole<HTMLTextAreaElement>("textbox");
+      if (title === undefined || details === undefined) throw new Error("Expected the two editable fields");
+      showField(title);
+      showField(details);
+      const path = "/tmp/capture à.png";
+      if (focused) title.focus();
+      await act(async () => {
+        receive([{ path, offer: "drop-offer" }]);
+      });
+      expect(title).toHaveValue(focused ? path : "");
+      expect(details).toHaveValue("");
+      await waitFor(() => {
+        expect(discard).toHaveBeenCalledTimes(1);
+      });
+      expect(discard).toHaveBeenCalledWith(["drop-offer"]);
+      expect(claim).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["hidden", "inert", "offscreen"] as const)(
     "ignores a %s input when finding the sole visible field",
@@ -245,8 +295,14 @@ function showField(field: HTMLElement): void {
 }
 
 async function mountDropFields(children: ReactNode) {
-  const services = createTestServices(startupRoutes);
-  let receive: ((paths: readonly string[]) => void) | undefined;
+  const receive = await mountNativeDrops(children, createTestServices(startupRoutes));
+  return (paths: readonly string[]) => {
+    receive(droppedFiles(...paths));
+  };
+}
+
+async function mountNativeDrops(children: ReactNode, services: ReturnType<typeof createTestServices>) {
+  let receive: ((files: readonly NativeDroppedFile[]) => void) | undefined;
   vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
     Stream.callback((queue) =>
       Effect.sync(() => {
@@ -260,34 +316,12 @@ async function mountDropFields(children: ReactNode) {
   await waitFor(() => {
     expect(receive).toBeDefined();
   });
-  return (paths: readonly string[]) => {
+  return (paths: readonly NativeDroppedFile[]) => {
     if (receive === undefined) throw new Error("Missing drop observation");
     receive(paths);
   };
 }
 
-function installBrowserSetRangeText(input: HTMLTextAreaElement): void {
-  const trackedValue = Object.getOwnPropertyDescriptor(input, "value");
-  if (trackedValue === undefined) throw new Error("Expected React to track the controlled textarea value.");
-  const setRangeText = input.setRangeText.bind(input);
-  Object.defineProperty(input, "setRangeText", {
-    configurable: true,
-    value: (...args: Parameters<HTMLTextAreaElement["setRangeText"]>) => {
-      const [replacement, start, , selectionMode] = args;
-      const selectionStart = start;
-      // Browsers update the native value internally; Happy DOM routes through React's tracked setter.
-      if (!Reflect.deleteProperty(input, "value"))
-        throw new Error("Could not restore the native textarea value setter.");
-      try {
-        setRangeText(...args);
-        if (selectionMode === "end") {
-          // Happy DOM computes "end" from the whole value, not the inserted text.
-          const caret = selectionStart + replacement.length;
-          input.setSelectionRange(caret, caret);
-        }
-      } finally {
-        Object.defineProperty(input, "value", trackedValue);
-      }
-    },
-  });
+function droppedFiles(...paths: string[]): readonly NativeDroppedFile[] {
+  return paths.map((path) => ({ path, offer: null }));
 }

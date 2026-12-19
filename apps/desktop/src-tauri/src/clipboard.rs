@@ -1,26 +1,61 @@
 use arboard::{Clipboard, Error};
 use image::{codecs::png::PngEncoder, ImageEncoder};
 use std::path::Path;
+use tauri::{Manager, Runtime, WebviewWindow};
+
+use crate::screenshots::{DraftOffer, DraftScope, ScreenshotState};
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClipboardPaste {
+    Empty,
+    Text {
+        text: String,
+    },
+    Image {
+        path: String,
+        offer: Option<DraftOffer>,
+    },
+}
 
 #[tauri::command]
-pub async fn paste_clipboard() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(read_clipboard)
+pub async fn paste_clipboard<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<ClipboardPaste, String> {
+    let scope = window
+        .state::<ScreenshotState>()
+        .draft_scope(window.label());
+    tauri::async_runtime::spawn_blocking(move || read_clipboard(&window, scope.as_ref()))
         .await
         .map_err(|error| format!("Clipboard reader failed: {error}"))?
 }
 
-fn read_clipboard() -> Result<Option<String>, String> {
+fn read_clipboard<R: Runtime>(
+    window: &WebviewWindow<R>,
+    scope: Option<&DraftScope>,
+) -> Result<ClipboardPaste, String> {
     let mut clipboard = Clipboard::new().map_err(|error| error.to_string())?;
     match clipboard.get_image() {
-        Ok(image) => return save_image(image).map(Some),
+        Ok(image) => return paste_image(window, scope, image),
         Err(Error::ContentNotAvailable) => {}
         Err(error) => return Err(format!("Read clipboard image failed: {error}")),
     }
     match clipboard.get_text() {
-        Ok(text) => Ok(Some(text)),
-        Err(Error::ContentNotAvailable) => Ok(None),
+        Ok(text) => Ok(ClipboardPaste::Text { text }),
+        Err(Error::ContentNotAvailable) => Ok(ClipboardPaste::Empty),
         Err(error) => Err(format!("Read clipboard text failed: {error}")),
     }
+}
+
+pub(crate) fn paste_image<R: Runtime>(
+    window: &WebviewWindow<R>,
+    scope: Option<&DraftScope>,
+    image: arboard::ImageData<'_>,
+) -> Result<ClipboardPaste, String> {
+    let path = save_image(image)?;
+    let state = window.state::<ScreenshotState>();
+    let offer = state.offer_draft_file(window.label(), scope, Path::new(&path));
+    Ok(ClipboardPaste::Image { path, offer })
 }
 
 fn save_image(image: arboard::ImageData<'_>) -> Result<String, String> {

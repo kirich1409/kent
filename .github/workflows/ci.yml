@@ -292,7 +292,21 @@ jobs:
       - name: Prepare Desktop web assets
         run: just build _desktop-web
       - name: Check Windows native Desktop
+        id: windows-native-check
         run: just _lint _desktop-native check
+      - name: Test Windows Session screenshots
+        env:
+          JUST_VERBOSE: "1"
+        run: just test server -- -v -run '^TestSessionScreenshot' ./server/transport ./server/sessionview ./server/startup
+      - name: Test Windows native Desktop
+        if: ${{ !cancelled() && steps.windows-native-check.outcome == 'success' }}
+        run: |
+          # tauri-build 2.6.3 embeds the application manifest in bin targets.
+          # Link the library test executable with the Common Controls v6 manifest.
+          kent_rustflag_separator=$'\x1f'
+          kent_manifest_dependency="/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+          export CARGO_ENCODED_RUSTFLAGS="-Clink-arg=/MANIFEST:EMBED${kent_rustflag_separator}-Clink-arg=$kent_manifest_dependency"
+          just _lint _desktop-native test --lib
 
   desktop_bundle:
     # Catch desktop packaging breakage (bundling, AppImage/deb generation, updater
@@ -349,3 +363,5 @@ jobs:
       # ($RUNNER_TEMP); the signed debug artifacts are discarded.
       - name: Build desktop bundle (unsigned, debug)
         run: just build _desktop-ci-debug "$RUNNER_TEMP/ci-updater.key"
+      - name: Test Linux native Desktop
+        run: just _lint _desktop-native test

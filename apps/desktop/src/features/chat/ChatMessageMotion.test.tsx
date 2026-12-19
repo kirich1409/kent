@@ -41,7 +41,7 @@ it.each([
       },
       kind === "new-chat" ? opening : { kind: "session", ...target },
       undefined,
-      false,
+      { skipAnimations: false },
     );
     try {
       const editor = await screen.findByRole("textbox");

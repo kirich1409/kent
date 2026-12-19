@@ -484,6 +484,7 @@ func serveConfiguredRemoteHandshake(ws *websocket.Conn, identity protocol.Server
 		ProtocolVersion: identity.ProtocolVersion,
 		ServerId:        identity.ServerID,
 		Pid:             int32(identity.PID),
+		PathSyntax:      connectionpb.PathSyntax_PATH_SYNTAX_POSIX,
 	}
 	if identity.PersistenceRootID != "" {
 		resultIdentity.PersistenceRootId = &identity.PersistenceRootID

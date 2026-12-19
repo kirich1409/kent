@@ -12,6 +12,7 @@ import { ContractError } from "@/api";
 import { ChatTranscriptFailure } from "./chatTranscriptFailure";
 import {
   TranscriptWindow,
+  type TranscriptRenderItem,
   type TranscriptWindowInput,
   type TranscriptWindowResult,
   type TranscriptLiveFact,
@@ -26,6 +27,12 @@ export type ChatTranscriptHostInput = Extract<
 export type ChatTranscriptPresentationUpdate = Readonly<{
   kind: "content" | "membership" | "replacement" | "append";
 }>;
+export type ChatScreenshotSourceSelection = Readonly<{ StepID: string; StreamID: string }>;
+type AssistantItem = Extract<TranscriptRenderItem, { kind: "assistant" }>;
+export type ChatScreenshotSourceObservation =
+  | Readonly<{ kind: "live"; item: Extract<AssistantItem, { state: "live" }> }>
+  | Readonly<{ kind: "committed"; item: Extract<AssistantItem, { state: "committed" }> }>
+  | Readonly<{ kind: "withdrawn" }>;
 
 function transcriptPresentationKind(
   effects: Extract<TranscriptWindowResult, { kind: "accepted" }>["effects"],
@@ -77,6 +84,20 @@ export function createChatTranscriptModel(
   const window = Atom.make(() => new TranscriptWindow());
   const presentation = Atom.make<ChatTranscriptPresentationUpdate>({ kind: "membership" });
   const snapshot = Atom.make((get) => get(window).snapshot);
+  const screenshotSourceSelection = Atom.make<ChatScreenshotSourceSelection | null>(null);
+  const screenshotSource = Atom.make((get): ChatScreenshotSourceObservation | null => {
+    const selection = get(screenshotSourceSelection);
+    if (selection === null) return null;
+    const item = get(snapshot).activeAssistants.find(
+      ({ value }) => value.StepID === selection.StepID && value.StreamID === selection.StreamID,
+    );
+    return item === undefined ? null : { kind: "live", item };
+  });
+  const selectScreenshotSource = Atom.fn<ChatScreenshotSourceSelection | null>()((selection, get) =>
+    Effect.sync(() => {
+      get.set(screenshotSourceSelection, selection);
+    }),
+  );
   const jumpRequest = Atom.make<Readonly<{ onReady(): void; onError(error: Error): void }> | null>(null);
   const jumpPending = Atom.make((get) => get(jumpRequest) !== null);
 
@@ -97,6 +118,7 @@ export function createChatTranscriptModel(
     get.mount(jumpRequest);
     get.mount(presentation);
     get.mount(snapshot);
+    get.mount(screenshotSourceSelection);
     const finishJump = () => {
       const pending = get.once(jumpRequest);
       get.set(jumpRequest, null);
@@ -248,6 +270,8 @@ export function createChatTranscriptModel(
   });
   return {
     snapshot,
+    screenshotSource,
+    selectScreenshotSource,
     presentation,
     jumpPending,
     dispatch,

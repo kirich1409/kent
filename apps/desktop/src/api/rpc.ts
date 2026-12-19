@@ -20,6 +20,7 @@ import {
   runSocketDescriptorSubscription,
   setupSocket,
   requireSessionAttachment,
+  type ObservedServerIdentity,
 } from "./rpcSocket";
 import { TerminalSubscriptionError } from "./subscriptionErrors";
 import { requireProjectAttachment } from "./chatAttachment";
@@ -60,7 +61,7 @@ export function createRpcTransport(
 class RpcWebSocketTransport implements RpcTransport {
   #endpoint: string;
   #expectedRootId: string;
-  #socket: WebSocket | null = null;
+  #connection: Readonly<{ socket: WebSocket; identity: ObservedServerIdentity }> | null = null;
   #opening: Promise<WebSocket> | null = null;
   #nextID = 1;
   #pending = new Map<string, PendingRequest>();
@@ -150,7 +151,7 @@ class RpcWebSocketTransport implements RpcTransport {
   ): Promise<Result> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, options?.signal);
     try {
-      const setupAttachment = await setupSocket(
+      const { attachment } = await setupSocket(
         socket,
         socketSetupOptions(this.#expectedRootId, options, attachmentTarget),
       );
@@ -159,7 +160,7 @@ class RpcWebSocketTransport implements RpcTransport {
         options?.signal === undefined
           ? { timeoutMilliseconds: timeoutMs }
           : { timeoutMilliseconds: timeoutMs, signal: options.signal };
-      return await run(socket, requestOptions, setupAttachment);
+      return await run(socket, requestOptions, attachment);
     } finally {
       socket.close();
     }
@@ -191,8 +192,8 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   async #open(): Promise<WebSocket> {
-    if (this.#socket?.readyState === WebSocket.OPEN) {
-      return this.#socket;
+    if (this.#connection?.socket.readyState === WebSocket.OPEN) {
+      return this.#connection.socket;
     }
     if (this.#opening !== null) {
       return this.#opening;
@@ -217,15 +218,15 @@ class RpcWebSocketTransport implements RpcTransport {
       this.#handleControlError();
     });
     try {
-      await setupSocket(socket, {
+      const { identity } = await setupSocket(socket, {
         timeoutMilliseconds: rpcRequestTimeoutMs,
         expectedRootId: this.#expectedRootId,
       });
+      this.#connection = { socket, identity };
     } catch (error) {
       socket.close();
       throw error;
     }
-    this.#socket = socket;
     return socket;
   }
 
@@ -322,12 +323,12 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   #handleControlClose(): void {
-    this.#socket = null;
+    this.#connection = null;
     this.#rejectAll(new TransportError("Kent service connection closed."));
   }
 
   #handleControlError(): void {
-    this.#socket = null;
+    this.#connection = null;
     this.#rejectAll(new TransportError("Kent service connection failed."));
   }
 
@@ -369,7 +370,7 @@ class RpcWebSocketTransport implements RpcTransport {
     };
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const attachment = await setupSocket(
+      const { attachment } = await setupSocket(
         socket,
         socketSetupOptions(this.#expectedRootId, { signal }, attachmentTarget),
       );
