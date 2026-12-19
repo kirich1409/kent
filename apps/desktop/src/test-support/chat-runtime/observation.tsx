@@ -58,12 +58,17 @@ export function observeTranscript(
   api: Pick<ChatApi, "subscribeTranscript">,
   target: ChatSessionTarget,
   handler: ChatTranscriptHandler,
+  onServerIdentity?: Parameters<ChatApi["subscribeTranscript"]>[2],
 ) {
   const observation = Atom.make(
     api
-      .subscribeTranscript(target, async () => {
-        throw new Error("Unexpected observation overflow");
-      })
+      .subscribeTranscript(
+        target,
+        async () => {
+          throw new Error("Unexpected observation overflow");
+        },
+        onServerIdentity,
+      )
       .pipe(
         Stream.runForEach((value) =>
           Effect.sync(() => {

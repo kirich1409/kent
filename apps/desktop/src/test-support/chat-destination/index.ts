@@ -14,5 +14,6 @@ export {
   resizeScreenshotComposer,
   screenshotCaption,
   screenshotNative,
+  screenshotProofReply,
   screenshotThumbnail,
 } from "./screenshots";

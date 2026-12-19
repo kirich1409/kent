@@ -11,7 +11,7 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { ChatSettingsRead, InitialChatSettings } from "@/api";
+import type { ChatApi, ChatSettingsRead, InitialChatSettings } from "@/api";
 import { createTestServices, TestAppProviders, type TestAppServices } from "@/test-support/app-services";
 import { deferred, mainViewRead, target as sessionTarget, transcriptPage } from "@/test-support/chat-runtime";
 import {
@@ -173,6 +173,7 @@ function sessionWithPrompts(
     nativeBridge?: TestAppServices["nativeBridge"];
     endpoint?: string;
     Sidebar?: ChatSidebar;
+    transcriptIdentity?: Parameters<NonNullable<Parameters<ChatApi["subscribeTranscript"]>[2]>>[0];
   }> = {},
 ) {
   const baseServices = createTestServices(
@@ -192,9 +193,15 @@ function sessionWithPrompts(
   vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
   const pending = vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
   const handlers: ChatTranscriptHandler[] = [];
-  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation(() =>
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation((_target, _overflow, onIdentity) =>
     transcriptSource((handler) => {
-      handlers.push(handler);
+      handlers.push({
+        ...handler,
+        onOpen: () => {
+          if (supplied.transcriptIdentity !== undefined) onIdentity?.(supplied.transcriptIdentity);
+          handler.onOpen?.();
+        },
+      });
       return { close: vi.fn() };
     }),
   );

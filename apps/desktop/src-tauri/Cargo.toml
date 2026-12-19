@@ -63,4 +63,5 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+flate2 = "1.1.9"
 tauri = { version = "2", features = ["test"] }

@@ -2,14 +2,13 @@ package transport
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,8 +67,8 @@ func TestSessionScreenshotLargeThumbnailAndOriginal(t *testing.T) {
 	fixture, server, conn := openScreenshotGateway(t)
 
 	filePath := filepath.Join(fixture.appCore.Config().WorkspaceRoot, "6K report.png")
-	const width, height = 6144, 3456
-	length, digest := writeScreenshotNoisePNG(t, filePath, width, height)
+	const width, height = screenshotLargeWidth, screenshotLargeHeight
+	length, digest := extractLargeScreenshot(t, filePath)
 	if length <= 20<<20 {
 		t.Fatalf("6K input is only %d bytes; expected >20 MiB", length)
 	}
@@ -147,6 +146,45 @@ func TestSessionScreenshotFileAccess(t *testing.T) {
 		result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, directory)
 		assertScreenshotNonRegularRefusal(t, result)
 	})
+}
+
+func TestSessionScreenshotRasterLimits(t *testing.T) {
+	fixture, server, conn := openScreenshotGateway(t)
+	for _, shape := range []struct {
+		name          string
+		width, height int
+	}{
+		{name: "side", width: 16_385, height: 1},
+		{name: "pixels", width: 8_192, height: 4_097},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			path := filepath.Join(fixture.bindingA.CanonicalRoot, shape.name+".png")
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+			if err := errors.Join(encoder.Encode(file, image.NewGray(image.Rect(0, 0, shape.width, shape.height))), file.Close()); err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []sessionpb.ScreenshotSourceKind{
+				sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_THUMBNAIL,
+				sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_ORIGINAL,
+			} {
+				t.Run(kind.String(), func(t *testing.T) {
+					const want = sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_LIMIT_EXCEEDED
+					resolved := resolveScreenshot(t, conn, fixture.ownSessionID, path, kind)
+					if source := resolved.GetSuccess().GetBodySource(); source != nil {
+						assertScreenshotBodyFailure(t, fetchScreenshot(t, server, source), http.StatusRequestEntityTooLarge, want)
+						return
+					}
+					if got := resolved.GetError().GetScreenshotFailure().GetKind(); got != want {
+						t.Errorf("raster limit: got %v, want %v", got, want)
+					}
+				})
+			}
+		})
+	}
 }
 
 func assertScreenshotNonRegularRefusal(t *testing.T, result *sessionpb.ScreenshotSourceResult) {
@@ -492,29 +530,29 @@ func putScreenshot(t *testing.T, path string, body []byte) {
 	}
 }
 
-func writeScreenshotNoisePNG(t *testing.T, path string, width, height int) (int64, []byte) {
+func extractLargeScreenshot(t *testing.T, path string) (int64, []byte) {
 	t.Helper()
-	screenshot := image.NewRGBA(image.Rect(0, 0, width, height))
-	rng := rand.New(rand.NewPCG(50, 8027))
-	for i := 0; i < len(screenshot.Pix); i += 4 {
-		binary.LittleEndian.PutUint32(screenshot.Pix[i:], rng.Uint32()|0xff000000)
+	input, err := os.Open(filepath.Join("testdata", "screenshots", screenshotLargeArchive))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer func() { _ = input.Close() }()
+	archive, err := gzip.NewReader(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = archive.Close() }()
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hash := sha256.New()
-	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	encodeErr := encoder.Encode(io.MultiWriter(file, hash), screenshot)
+	length, copyErr := io.Copy(io.MultiWriter(file, hash), archive)
 	closeErr := file.Close()
-	if err := errors.Join(encodeErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, closeErr); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Size(), hash.Sum(nil)
+	return length, hash.Sum(nil)
 }
 
 func requireScreenshotBodySource(t *testing.T, result *sessionpb.ScreenshotSourceResult) *sessionpb.ScreenshotBodySource {

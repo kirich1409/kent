@@ -1,13 +1,16 @@
 import { expect, it } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { NativeScreenshotSaveDestination } from "@app/native-bridge";
 import { appI18n } from "@/i18n";
+import { screenshotFileIdentity } from "@/test-support/api";
 import {
   expectedOriginalUrl,
   mountRemoteScreenshotSession,
   screenshotCaption as reportLabel,
+  screenshotProofReply,
 } from "@/test-support/chat-destination";
-import { hydration, target } from "@/test-support/chat-runtime";
+import { deferred, hydration, target } from "@/test-support/chat-runtime";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { row } from "@/test-support/transcript-window";
 import { MeasuredScreenshotSidebar } from "./chatScreenshotSidebarFixture";
@@ -188,18 +191,7 @@ it.each(
       const selectedLabel = control === "caption" ? "First again" : "First";
       const editor = screen.getByRole("textbox");
       await user.type(editor, "Check the latest revision");
-      const copyPath = appI18n.t("chat.screenshot.copyPath");
-      const directCopy = within(sidebar).queryByRole("button", { name: copyPath });
-      if (directCopy === null) {
-        const menuTrigger = within(sidebar)
-          .getAllByRole("button")
-          .find((button) => button.getAttribute("aria-haspopup") === "menu");
-        if (menuTrigger === undefined) throw new Error("The failure view has no file actions");
-        await user.click(menuTrigger);
-        await user.click(await screen.findByRole("menuitem", { name: copyPath }));
-      } else {
-        await user.click(directCopy);
-      }
+      await user.click(await screenshotFileAction(user, sidebar, appI18n.t("chat.screenshot.copyPath")));
       expect(writeText).toHaveBeenCalledWith(firstPath);
       await user.click(within(sidebar).getByRole("button", { name: "Second" }));
       expect(await within(sidebar).findByRole("img", { name: "Second" })).toBeVisible();
@@ -332,12 +324,230 @@ it("waits for the end of a plain path and decodes a Markdown image destination o
   }
 });
 
+it.each(
+  (["live", "committed"] as const).flatMap((state) =>
+    (
+      [
+        {
+          syntax: "windows",
+          platform: "macos",
+          plain: "C:\\work\\Épreuve%20.PNG",
+          href: "file:///C:/work/detail%2520nouveau.Jpeg",
+          decoded: ["C:\\work\\detail%20nouveau.Jpeg", "C:/work/detail%20nouveau.Jpeg"],
+          other: "/work/client-only.png",
+        },
+        {
+          syntax: "posix",
+          platform: "windows",
+          plain: "/work/Épreuve%20.PNG",
+          href: "file:///work/detail%2520nouveau.Jpeg",
+          decoded: ["/work/detail%20nouveau.Jpeg"],
+          other: "C:\\work\\client-only.png",
+        },
+      ] as const
+    ).map((paths) => ({ state, ...paths })),
+  ),
+)("uses server path syntax in a $state report on $platform", async (input) => {
+  const { state, platform, syntax, plain, href, decoded, other } = input;
+  const fixture = await mountReport(state, undefined, {
+    platform,
+    transcriptHandshake: { syntax, rootId: "09792206a1970a7d" },
+    text: `${plain}\r\n\r\n[First](${href})\r\n\r\n${other}\r\n\r\n[Ordinary](/notes.txt)\r\n`,
+  });
+  try {
+    const user = userEvent.setup({ delay: null });
+    const caption = within(fixture.list).getByRole("link", { name: reportLabel("First") });
+    await user.click(caption);
+    await waitFor(() => {
+      expect(fixture.openDefault).not.toHaveBeenCalled();
+      expect(fixture.requestedOriginals()).toHaveLength(1);
+      expect(fixture.openOriginal).toHaveBeenCalledTimes(1);
+    });
+    const [original] = fixture.requestedOriginals();
+    if (original === undefined) throw new Error("Missing server original request");
+    expect(decoded).toContain(original.path);
+    expect(original.sessionId?.value).toEqual({ case: "sessionId", value: target.sessionID });
+    await waitFor(() => {
+      expect(new Set(fixture.requestedThumbnails().map(({ path }) => path))).toEqual(
+        new Set([plain, original.path]),
+      );
+    });
+    expect(fixture.openOriginal.mock.calls[0]?.[0]).toEqual({
+      kind: "server",
+      url: fixture.originalUrl(original.path),
+    });
+  } finally {
+    fixture.dispose();
+  }
+});
+
+it.each(
+  (["live", "committed"] as const).flatMap((state) =>
+    (
+      [
+        { kind: "selected", path: "/Users/test/Downloads/review.png" },
+        { kind: "canceled" },
+        { kind: "failed", failure: { kind: "dialog_failure" } },
+      ] as const
+    ).map((destination) => ({ state, destination, choice: destination.kind })),
+  ),
+)(
+  "handles $choice in the native save dialog for a $state server screenshot",
+  async ({ state, destination }) => {
+    const fixture = await mountReport(state);
+    try {
+      const { list, requestedCopies: copyRequests, selectSaveDestination, saveCopy } = fixture;
+      const dialog = deferred<NativeScreenshotSaveDestination>();
+      const copyResolution = deferred<void>();
+      selectSaveDestination.mockReturnValueOnce(dialog.promise);
+      fixture.holdCopyResolution(copyResolution.promise);
+      const user = userEvent.setup({ delay: null });
+      await user.click(within(list).getByRole("link", { name: reportLabel("First") }));
+      await waitFor(() => {
+        expect(fixture.openOriginal.mock.calls[0]?.[0]).toEqual({
+          kind: "server",
+          url: fixture.originalUrl(firstPath),
+        });
+      });
+      const viewer = screen.getByRole("complementary");
+      expect(copyRequests()).toEqual([]);
+      await user.click(await screenshotFileAction(user, viewer, appI18n.t("speech.saveCopy")));
+      await waitFor(() => {
+        expect(selectSaveDestination).toHaveBeenCalledTimes(1);
+      });
+      expect(selectSaveDestination.mock.calls[0]?.[0].suggestedFilename).toBe("file é.png");
+      expect(copyRequests()).toEqual([]);
+      expect(saveCopy).not.toHaveBeenCalled();
+      await act(async () => {
+        dialog.resolve(destination);
+      });
+      if (destination.kind === "selected") {
+        await waitFor(() => {
+          expect(copyRequests().map(({ path, sessionId }) => [path, sessionId?.value])).toEqual([
+            [firstPath, { case: "sessionId", value: target.sessionID }],
+          ]);
+        });
+        expect(saveCopy).not.toHaveBeenCalled();
+        await act(async () => {
+          copyResolution.resolve();
+        });
+        await waitFor(() => {
+          expect(saveCopy).toHaveBeenCalledTimes(1);
+          expect(copyRequests()).toHaveLength(1);
+          expect(saveCopy.mock.calls[0]?.slice(0, 2)).toEqual([
+            { kind: "server", url: fixture.copyUrl(firstPath) },
+            destination.path,
+          ]);
+        });
+      } else {
+        expect(copyRequests()).toEqual([]);
+        expect(saveCopy).not.toHaveBeenCalled();
+      }
+      const editor = screen.getByRole("textbox");
+      await user.type(editor, "Use the original in the next review");
+      expect(editor).toHaveValue("Use the original in the next review");
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
+
+it.each([
+  { state: "live", reply: "unconfirmed" },
+  { state: "committed", reply: "unconfirmed" },
+  { state: "committed", reply: "uncorrelated" },
+  { state: "committed", reply: "invalid-result" },
+  { state: "committed", reply: "confirmed" },
+] as const)(
+  "uses the $reply proof outcome for a $state screenshot on a loopback connection",
+  async ({ state, reply }) => {
+    const rootId = "09792206a1970a7d";
+    const socketPath = `/tmp/kent-501/kent/rpc/${rootId}/rpc.sock`;
+    const fixture = await mountReport(state, undefined, {
+      tunnel: { resolveHandshake: { syntax: "posix", rootId }, socketPath },
+    });
+    try {
+      const { list, openOriginal, exchangeLocalProof, inspectOrActLocally, openDefault } = fixture;
+      if (reply !== "unconfirmed") {
+        exchangeLocalProof.mockImplementation(async (request) => screenshotProofReply(request, reply));
+      }
+      if (reply === "confirmed") inspectOrActLocally.mockResolvedValue({ kind: "confirmed" });
+      const user = userEvent.setup({ delay: null });
+      await user.click(within(list).getByRole("link", { name: reportLabel("First") }));
+      await waitFor(() => {
+        expect(openOriginal.mock.calls[0]?.[0]).toEqual({
+          kind: "server",
+          url: fixture.originalUrl(firstPath),
+        });
+      });
+      const viewer = screen.getByRole("complementary");
+      const openLabel = appI18n.t("chat.screenshot.openInApp");
+      const revealLabel = appI18n.t("speech.reveal");
+      const actionLabel = reply === "confirmed" ? openLabel : appI18n.t("speech.saveCopy");
+      expect(await screenshotFileAction(user, viewer, actionLabel)).toBeVisible();
+      await waitFor(() => {
+        expect(exchangeLocalProof).toHaveBeenCalled();
+        for (const [request] of exchangeLocalProof.mock.calls) {
+          expect([request.rootId, request.socketPath]).toEqual([rootId, socketPath]);
+        }
+      });
+      if (reply === "confirmed") {
+        const source = { path: firstPath, identity: screenshotFileIdentity };
+        for (const [label, expectedAction] of [
+          [openLabel, "open"],
+          [revealLabel, "reveal"],
+        ] as const) {
+          const before = exchangeLocalProof.mock.calls.length;
+          await user.click(await screenshotFileAction(user, viewer, label));
+          await waitFor(() => {
+            expect(exchangeLocalProof.mock.calls.length).toBeGreaterThan(before);
+            expect(inspectOrActLocally.mock.calls.map(([target, action]) => [target, action])).toContainEqual(
+              [source, expectedAction],
+            );
+          });
+        }
+      } else {
+        for (const label of [openLabel, revealLabel]) {
+          const control =
+            within(viewer).queryByRole("button", { name: label }) ??
+            screen.queryByRole("menuitem", { name: label });
+          if (control !== null && control.getAttribute("aria-disabled") !== "true") {
+            expect(control).toBeDisabled();
+          }
+        }
+        expect(inspectOrActLocally).not.toHaveBeenCalled();
+      }
+      expect(openDefault).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
+
+async function screenshotFileAction(
+  user: ReturnType<typeof userEvent.setup>,
+  viewer: HTMLElement,
+  name: string,
+) {
+  const direct = within(viewer).queryByRole("button", { name });
+  if (direct !== null) return direct;
+  const trigger = within(viewer)
+    .getAllByRole("button")
+    .find((button) => button.getAttribute("aria-haspopup") === "menu");
+  if (trigger === undefined) throw new Error("The screenshot viewer has no file actions");
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  return screen.findByRole("menuitem", { name });
+}
+
 async function mountReport(
   state: "live" | "committed",
   configure?: (fixture: ReturnType<typeof mountRemoteScreenshotSession>) => void,
+  options: Parameters<typeof mountRemoteScreenshotSession>[2] & Readonly<{ text?: string }> = {},
 ) {
+  const text = options.text ?? report;
+  const streamStart = options.text === undefined ? initialPart : "";
   const geometry = installVirtualizedScrollGeometry(600);
-  const fixture = mountRemoteScreenshotSession(MeasuredScreenshotSidebar);
+  const fixture = mountRemoteScreenshotSession(MeasuredScreenshotSidebar, undefined, options);
   const { view, ...native } = fixture;
   const dispose = () => {
     view.unmount();
@@ -352,6 +562,7 @@ async function mountReport(
     const [handler] = view.handlers;
     if (handler === undefined) throw new Error("Expected transcript subscription");
     await act(async () => {
+      handler.onOpen?.();
       handler.onEvent({
         sequence: 1,
         kind: "hydration",
@@ -364,7 +575,7 @@ async function mountReport(
                   {
                     ...selection,
                     Phase: "commentary",
-                    Text: initialPart,
+                    Text: streamStart,
                     SourceState: "streaming",
                   },
                 ]
@@ -385,10 +596,10 @@ async function mountReport(
         handler.onEvent({
           sequence: 2,
           kind: "assistant_delta",
-          payload: { ...selection, Phase: "commentary", Delta: report.slice(initialPart.length) },
+          payload: { ...selection, Phase: "commentary", Delta: text.slice(streamStart.length) },
         });
       } else {
-        handler.onEvent(committedReport(report, 2));
+        handler.onEvent(committedReport(text, 2));
       }
     });
     await within(list).findByRole("link", { name: reportLabel("First") });

@@ -5,10 +5,11 @@ import {
 } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import { expect, it } from "bun:test";
+import { handshakeResult, screenshotFileIdentity as fileIdentity } from "@/test-support/api/rpcFrames";
 
 import { completeDescriptorResponse, decodeDescriptorResponse } from "./descriptorRpc";
 import { ContractError, TransportError } from "./errors";
-import { observeHandshake, protocolVersion } from "./rpcSocket";
+import { observeHandshake } from "./rpcSocket";
 
 it.each([
   [PathSyntax.POSIX, "posix"],
@@ -16,20 +17,7 @@ it.each([
 ] as const)("reads filename syntax %s from the connected server's handshake", (syntax, expected) => {
   const method = ConnectionService.method.handshake;
   const persistenceRootId = "09792206a1970a7d";
-  const reply = create(method.output, {
-    outcome: {
-      case: "success",
-      value: {
-        identity: {
-          protocolVersion,
-          serverId: "kent:83",
-          pid: 83,
-          persistenceRootId,
-          pathSyntax: syntax,
-        },
-      },
-    },
-  });
+  const reply = handshakeResult(persistenceRootId, syntax);
   const response = resultFrame(operationName(method), "handshake", encode(method.output, reply));
   const handshake = completeDescriptorResponse(method, "handshake", response);
   expect(observeHandshake(handshake, persistenceRootId)).toEqual({ persistenceRootId, pathSyntax: expected });
@@ -37,10 +25,6 @@ it.each([
 
 it("preserves both words of a confirmed screenshot identity across the binary response", () => {
   const method = ReadService.method.verifyScreenshotLocalAccess;
-  const fileIdentity = {
-    device: { high: 0xfedcba98, low: 0x7ffffff1 },
-    inode: { high: 0x00200000, low: 0x00000001 },
-  };
   const encoded = encode(
     method.output,
     create(method.output, {

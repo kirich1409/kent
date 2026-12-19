@@ -1,5 +1,6 @@
 use super::*;
 use crate::clipboard::{paste_image, ClipboardPaste};
+use flate2::read::GzDecoder;
 use image::{
     codecs::{
         jpeg::JpegEncoder,
@@ -279,7 +280,10 @@ fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
 
 #[test]
 fn six_k_original_reaches_webview_and_saved_copy_byte_for_byte() {
-    let original = noise_png(6144, 3456);
+    let archive: &[u8] =
+        include_bytes!("../../../../server/transport/testdata/screenshots/report-6k.png.gz");
+    let mut original = Vec::new();
+    GzDecoder::new(archive).read_to_end(&mut original).unwrap();
     assert!(original.len() > 20 * 1024 * 1024);
     assert_eq!(png_dimensions(&original), (6144, 3456));
     let app = app();

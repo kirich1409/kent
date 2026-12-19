@@ -42,6 +42,7 @@ async function seedScreenshotSession(
   const [handler] = view.handlers;
   if (handler === undefined) throw new Error("Chat did not subscribe to the transcript");
   await act(async () => {
+    handler.onOpen?.();
     handler.onEvent({ kind: "hydration", sequence: 1, payload });
     handler.onEvent(committed(initial, 2));
   });
@@ -205,6 +206,56 @@ it.each([
   },
   12000,
 );
+
+it("keeps the transcript at the tail when the last screenshot thumbnail increases its row height", async () => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const thumbnailReply = deferred<ReturnType<typeof screenshotThumbnail>>();
+  const { view, requestedThumbnails } = mountRemoteScreenshotSession(
+    MeasuredScreenshotSidebar,
+    (services) => {
+      const screenshots = services.nativeBridge.screenshots;
+      if (screenshots === null) throw new Error("Missing screenshot bridge");
+      vi.spyOn(screenshots, "readScreenshotThumbnail").mockReturnValue(thumbnailReply.promise);
+    },
+  );
+  try {
+    const { list } = await seedScreenshotSession(view, geometry, {
+      ...hydration(),
+      TailSegment: { Entries: rows(121), OlderCursor: null, HasMoreAbove: false },
+    });
+    const report = within(list)
+      .getAllByRole("listitem")
+      .find((item) => within(item).queryByRole("link", { name: "First" }) !== null);
+    if (report === undefined) throw new Error("Expected the last report in the transcript viewport");
+    act(() => {
+      geometry.resize(report, 100);
+    });
+    const end = () => list.scrollHeight - list.clientHeight;
+    list.scrollTop = end();
+    fireEvent.scroll(list);
+    const before = end();
+    expect(before).toBeGreaterThan(0);
+    expect(list.scrollTop).toBe(before);
+    await waitFor(() => {
+      expect(requestedThumbnails().map(({ path }) => path)).toContain("/work/first.png");
+    });
+    expect(within(report).queryByRole("img", { name: "First" })).not.toBeInTheDocument();
+    await act(async () => {
+      thumbnailReply.resolve(screenshotThumbnail());
+    });
+    expect(await within(report).findByRole("img", { name: "First" })).toBeVisible();
+    act(() => {
+      geometry.resize(report, 265);
+    });
+    await waitFor(() => {
+      expect(end()).toBe(before + 165);
+      expect(list.scrollTop).toBe(end());
+    });
+  } finally {
+    view.unmount();
+    geometry.restore();
+  }
+});
 
 it.each([
   ["linux", "question"],
@@ -383,6 +434,7 @@ it("discards a late original from the previous Session after navigation", async 
     const observer = view.handlers.at(-1);
     if (observer === undefined) throw new Error("Replacement Session did not subscribe");
     await act(async () => {
+      observer.onOpen?.();
       const seed = hydration();
       observer.onEvent({
         kind: "hydration",
@@ -438,6 +490,7 @@ it.each(["control", "retained", "replaced", "aborted"] as const)(
       const [observer] = view.handlers;
       if (observer === undefined) throw new Error("Chat did not subscribe to the transcript");
       await act(async () => {
+        observer.onOpen?.();
         observer.onEvent({
           kind: "hydration",
           sequence: 1,
