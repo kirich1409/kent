@@ -27,6 +27,7 @@ import { requireProjectAttachment } from "./chatAttachment";
 import { handleDescriptorSubscriptionFailure, InvalidTranscriptEventError } from "./subscriptionErrors";
 import type {
   DescriptorSubscriptionInput,
+  ObservedServerIdentity,
   ProjectAttachment,
   SessionAttachment,
   SessionAttachmentTarget,
@@ -121,6 +122,7 @@ export async function runSocketDescriptorSubscription<
     Readonly<{
       socket: WebSocket;
       signal: AbortSignal;
+      identity: ObservedServerIdentity;
     }>,
 ): Promise<void> {
   const { socket, method, request, eventDescriptor, completionDescriptor, onStart, handler, signal } = input;
@@ -162,8 +164,12 @@ export async function runSocketDescriptorSubscription<
       onStart(completeDescriptorResponse(method, correlation, response));
       acknowledged = true;
       if (timeout !== null) clearTimeout(timeout);
-      if (!terminal) handler.onOpen?.();
-      else finish(completionFailure);
+      if (terminal) {
+        finish(completionFailure);
+      } else {
+        input.onServerIdentity?.(input.identity);
+        handler.onOpen?.();
+      }
     };
     const handleNotification = (
       notification: Readonly<{ operation: string; payload?: Uint8Array | undefined }>,
@@ -264,11 +270,6 @@ function requireAssociatedDescriptor(
     throw new TransportError(`Descriptor subscription ${kind} projector does not match its association.`);
   }
 }
-
-export type ObservedServerIdentity = Readonly<{
-  persistenceRootId: string | null;
-  pathSyntax: "posix" | "windows";
-}>;
 
 export async function setupSocket(
   socket: WebSocket,

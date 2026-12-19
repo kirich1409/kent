@@ -705,6 +705,7 @@ pub fn run() {
             screenshots::read_screenshot_thumbnail,
             screenshots::open_screenshot_original,
             screenshots::release_screenshot_original,
+            screenshots::select_screenshot_save_destination,
             screenshots::save_screenshot_copy,
             screenshots::exchange_screenshot_local_proof,
             screenshots::inspect_or_act_on_local_screenshot,

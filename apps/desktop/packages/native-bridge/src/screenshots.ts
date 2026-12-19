@@ -37,6 +37,10 @@ export type NativeScreenshotLocalOutcome = Readonly<{ kind: "confirmed" | "uncon
 export type NativeScreenshotFailure =
   | Readonly<{ kind: "operation_unavailable" | "draft_grant_unavailable" | "transport_failure" }>
   | Readonly<{ kind: "server_failure"; status: number; body: readonly number[] }>;
+export type NativeScreenshotSaveDestination =
+  | Readonly<{ kind: "selected"; path: string }>
+  | Readonly<{ kind: "canceled" }>
+  | Readonly<{ kind: "failed"; failure: Readonly<{ kind: "operation_unavailable" | "dialog_failure" }> }>;
 
 export type NativeScreenshotBridge = Readonly<{
   readScreenshotThumbnail(
@@ -48,6 +52,9 @@ export type NativeScreenshotBridge = Readonly<{
     signal?: AbortSignal,
   ): Promise<NativeScreenshotHandle>;
   releaseScreenshotOriginal(handle: NativeScreenshotHandle): Promise<void>;
+  selectScreenshotSaveDestination(
+    options: Readonly<{ title: string; suggestedFilename: string }>,
+  ): Promise<NativeScreenshotSaveDestination>;
   saveScreenshotCopy(
     source: NativeScreenshotSource,
     destination: string,
@@ -102,6 +109,7 @@ export function createTauriScreenshotBridge(): NativeScreenshotBridge {
     openScreenshotOriginal: async (source, signal) =>
       invokeScreenshotOperation("open_screenshot_original", { source }, signal),
     releaseScreenshotOriginal: async (handle) => invoke("release_screenshot_original", { handle }),
+    selectScreenshotSaveDestination: async (options) => invoke("select_screenshot_save_destination", options),
     saveScreenshotCopy: async (source, destination, signal) =>
       invokeScreenshotOperation("save_screenshot_copy", { source, destination }, signal),
     exchangeScreenshotLocalProof: async (request, signal) => {

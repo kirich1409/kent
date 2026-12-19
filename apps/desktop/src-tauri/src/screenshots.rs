@@ -91,6 +91,24 @@ pub enum Failure {
     OperationUnavailable,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SaveDestinationSelection {
+    Selected { path: String },
+    Canceled,
+    Failed { failure: Failure },
+}
+
+impl From<Result<Option<String>, Failure>> for SaveDestinationSelection {
+    fn from(selection: Result<Option<String>, Failure>) -> Self {
+        match selection {
+            Ok(Some(path)) => Self::Selected { path },
+            Ok(None) => Self::Canceled,
+            Err(failure) => Self::Failed { failure },
+        }
+    }
+}
+
 pub type DraftScope = String;
 pub type DraftOffer = String;
 pub type DraftGrant = String;
@@ -223,6 +241,16 @@ pub async fn release_screenshot_original<R: Runtime>(
 ) -> Result<(), Failure> {
     let _ = (window, handle);
     unavailable()
+}
+
+#[tauri::command]
+pub async fn select_screenshot_save_destination<R: Runtime>(
+    window: WebviewWindow<R>,
+    title: String,
+    suggested_filename: String,
+) -> SaveDestinationSelection {
+    let _ = (window, title, suggested_filename);
+    unavailable().into()
 }
 
 #[tauri::command]

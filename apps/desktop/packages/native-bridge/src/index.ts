@@ -35,6 +35,7 @@ export type {
   NativeScreenshotProof,
   NativeScreenshotProofFrames,
   NativeScreenshotProofRequest,
+  NativeScreenshotSaveDestination,
   NativeScreenshotSource,
   ScreenshotDraftGrant,
   ScreenshotDraftOffer,
