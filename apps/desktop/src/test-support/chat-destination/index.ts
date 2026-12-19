@@ -11,6 +11,8 @@ export {
 export {
   expectedOriginalUrl,
   mountRemoteScreenshotSession,
+  resizeScreenshotComposer,
+  screenshotCaption,
   screenshotNative,
   screenshotThumbnail,
 } from "./screenshots";

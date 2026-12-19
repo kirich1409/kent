@@ -122,24 +122,35 @@ function renderDestination(
     path: "/projects/$projectId/sessions/$sessionId",
   });
   const router = createRouter({ history: createMemoryHistory(), routeTree: root.addChildren([session]) });
-  const view = render(
+  const content = (selected: ChatDestinationOpening) => (
     <RouterContextProvider router={router}>
       <TestAppProviders services={services} queryClient={client}>
         <Sidebar>
           <SidebarRootOwner>
             <ChatPromptPresenceProvider>
               <MotionConfig skipAnimations={skipAnimations}>
-                <ChatDestination opening={opening} navigation={navigation} />
+                <ChatDestination
+                  key={selected.kind === "session" ? selected.sessionID : selected.projectID}
+                  opening={selected}
+                  navigation={navigation}
+                />
                 {contextualContent}
               </MotionConfig>
             </ChatPromptPresenceProvider>
           </SidebarRootOwner>
         </Sidebar>
       </TestAppProviders>
-    </RouterContextProvider>,
-    { reactStrictMode: true },
+    </RouterContextProvider>
   );
-  return { unmount: view.unmount, container: view.container, router };
+  const view = render(content(opening), { reactStrictMode: true });
+  return {
+    unmount: view.unmount,
+    container: view.container,
+    router,
+    select: (selected: ChatDestinationOpening) => {
+      view.rerender(content(selected));
+    },
+  };
 }
 
 type ChatSidebar = ComponentType<Readonly<{ children: ReactNode }>>;

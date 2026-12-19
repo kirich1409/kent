@@ -395,35 +395,10 @@ func dialGateway(t *testing.T, server *httptest.Server) *websocket.Conn {
 	return conn
 }
 
-func handshakeGateway(t *testing.T, conn *websocket.Conn) {
-	t.Helper()
-	result := handshakeGatewayVersion(t, conn, protocol.Version)
-	if result.GetSuccess() == nil {
-		t.Fatalf("handshake failed: %+v", result.GetError())
-	}
-}
-
-func handshakeGatewayVersion(
-	t *testing.T,
-	conn *websocket.Conn,
-	version string,
-) *connectionpb.HandshakeResult {
-	t.Helper()
-	method := connectionpb.File_kent_api_connection_connection_proto.Services().
-		ByName("ConnectionService").
-		Methods().
-		ByName("Handshake")
-	result := &connectionpb.HandshakeResult{}
-	callGatewayDescriptor(
-		t,
-		conn,
-		"1",
-		method,
-		&connectionpb.HandshakeRequest{ProtocolVersion: version},
-		result,
-	)
-	return result
-}
+var (
+	handshakeGateway        = requestfixture.Handshake
+	handshakeGatewayVersion = requestfixture.HandshakeVersion
+)
 
 func attachGatewayProject(
 	t *testing.T,

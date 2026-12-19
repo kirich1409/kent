@@ -7,6 +7,7 @@ import {
   ScreenshotSourceKind,
   type ScreenshotSourceRequest,
 } from "@app/server-api-contract/gen/kent/api/session/screenshot_pb";
+import type { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { sessionWithPrompts } from "./fixture";
 
 const resolveSource = ReadService.method.resolveScreenshotSource;
@@ -32,8 +33,13 @@ export function screenshotNative() {
 export function mountRemoteScreenshotSession(
   Sidebar: NonNullable<NonNullable<Parameters<typeof sessionWithPrompts>[3]>["Sidebar"]>,
   configure?: Parameters<typeof sessionWithPrompts>[0],
+  options: Readonly<{
+    platform?: "macos" | "windows" | "linux";
+    skipAnimations?: boolean;
+    contextualContent?: Parameters<typeof sessionWithPrompts>[2];
+  }> = {},
 ) {
-  const base = createBrowserNativeBridge({ platform: "macos", serverEndpoint: endpoint });
+  const base = createBrowserNativeBridge({ platform: options.platform ?? "macos", serverEndpoint: endpoint });
   const native = screenshotNative();
   const openDefault = vi.fn(base.files.openDefault).mockResolvedValue();
   const openExternal = vi.fn(base.links.openExternal).mockResolvedValue();
@@ -101,11 +107,12 @@ export function mountRemoteScreenshotSession(
       },
     },
   ];
-  const view = sessionWithPrompts(configure, undefined, undefined, {
+  const view = sessionWithPrompts(configure, undefined, options.contextualContent, {
     routes,
     nativeBridge: bridge,
     endpoint,
     Sidebar,
+    skipAnimations: options.skipAnimations ?? true,
   });
   return {
     view,
@@ -136,4 +143,21 @@ function bodyPath(kind: ScreenshotSourceKind, path: string) {
 
 export function expectedOriginalUrl(path: string) {
   return new URL(bodyPath(ScreenshotSourceKind.ORIGINAL, path), bodyEndpoint).href;
+}
+
+// Streaming Markdown reveals letters in separate spans; compare the authored label.
+export function screenshotCaption(label: string) {
+  return (name: string, element: Element) => name === label || element.textContent === label;
+}
+
+export function resizeScreenshotComposer(
+  editor: HTMLElement,
+  geometry: ReturnType<typeof installVirtualizedScrollGeometry>,
+  height: number,
+) {
+  // Happy DOM has no layout; deliver geometry for the composer surface observed by ChatShell.
+  const composer = editor.closest<HTMLElement>(".chat-composer");
+  if (composer === null) throw new Error("Missing measured composer surface");
+  vi.spyOn(composer, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, height));
+  geometry.resize(composer, height);
 }

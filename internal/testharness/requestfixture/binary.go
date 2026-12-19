@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"core/shared/protoapi"
+	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
+	"core/shared/protocol"
 
 	"golang.org/x/net/websocket"
 	"google.golang.org/protobuf/proto"
@@ -38,6 +40,23 @@ func DialBinary(t *testing.T, network, address string, protocols ...string) *web
 		t.Fatalf("negotiated protocols = %v", config.Protocol)
 	}
 	return conn
+}
+
+func Handshake(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	result := HandshakeVersion(t, conn, protocol.Version)
+	if result.GetSuccess() == nil {
+		t.Fatalf("handshake refused: %v", result.GetError())
+	}
+}
+
+func HandshakeVersion(t *testing.T, conn *websocket.Conn, version string) *connectionpb.HandshakeResult {
+	t.Helper()
+	method := connectionpb.File_kent_api_connection_connection_proto.Services().
+		ByName("ConnectionService").Methods().ByName("Handshake")
+	result := &connectionpb.HandshakeResult{}
+	CallDescriptor(t, conn, "handshake", method, &connectionpb.HandshakeRequest{ProtocolVersion: version}, result)
+	return result
 }
 
 func CallDescriptor(

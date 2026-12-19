@@ -2,11 +2,16 @@ import { expect, it } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { appI18n } from "@/i18n";
-import { expectedOriginalUrl, mountRemoteScreenshotSession } from "@/test-support/chat-destination";
+import {
+  expectedOriginalUrl,
+  mountRemoteScreenshotSession,
+  screenshotCaption as reportLabel,
+} from "@/test-support/chat-destination";
 import { hydration, target } from "@/test-support/chat-runtime";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { row } from "@/test-support/transcript-window";
 import { MeasuredScreenshotSidebar } from "./chatScreenshotSidebarFixture";
+import type { ChatTranscriptMessage } from "@/api";
 
 const selection = { StepID: "948d835e-b1a4-4d06-831f-7244e216bca8", StreamID: "screenshots" };
 const firstPath = "/work/agent/file é.png";
@@ -111,26 +116,38 @@ it.each(["live", "committed"] as const)(
         const thumbnail = within(list).getByRole("img", { name: label });
         for (const control of [caption, thumbnail]) {
           openOriginal.mockClear();
+          const beforeOpen = requestedOriginals().length;
           await user.click(control);
           await waitFor(() => {
+            expect(
+              requestedOriginals()
+                .slice(beforeOpen)
+                .map(({ path }) => path),
+            ).toEqual([path]);
             expect(openOriginal).toHaveBeenCalledTimes(1);
             expect(openOriginal.mock.calls[0]?.[0]).toEqual({
               kind: "server",
               url: expectedOriginalUrl(path),
             });
-            expect(screen.getAllByRole("img", { name: label }).some((image) => !list.contains(image))).toBe(
-              true,
-            );
+            expect(within(screen.getByRole("complementary")).getByRole("img", { name: label })).toBeVisible();
           });
+          const sidebar = screen.getByRole("complementary");
+          // Both appearances of the same path must have their own position in the report.
+          const neighbor = captions[index === 0 ? 1 : index - 1];
+          if (neighbor === undefined) throw new Error("Missing neighboring caption");
+          await user.click(within(sidebar).getByRole("button", { name: neighbor }));
+          expect(await within(sidebar).findByRole("img", { name: neighbor })).toBeVisible();
+          await user.click(within(sidebar).getByRole("button", { name: label }));
+          expect(await within(sidebar).findByRole("img", { name: label })).toBeVisible();
           await user.keyboard("{Escape}");
           await waitFor(() => {
-            expect(screen.queryAllByRole("img", { name: label }).every((image) => list.contains(image))).toBe(
-              true,
-            );
+            expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
           });
         }
       }
-      expect(requestedOriginals().map(({ path }) => path)).toEqual(paths.flatMap((path) => [path, path]));
+      for (const request of requestedOriginals()) {
+        expect(request.sessionId?.value).toEqual({ case: "sessionId", value: target.sessionID });
+      }
       expect(openDefault).not.toHaveBeenCalled();
     } finally {
       fixture.dispose();
@@ -138,31 +155,81 @@ it.each(["live", "committed"] as const)(
   },
 );
 
-it.each(["caption", "thumbnail"] as const)(
-  "keeps the editor and server Retry available after a missing original opened from the %s",
-  async (control) => {
-    const fixture = await mountReport("committed");
+it.each(
+  (["live", "committed"] as const).flatMap((state) =>
+    (["caption", "thumbnail"] as const).map((control) => ({ state, control })),
+  ),
+)(
+  "keeps the $state report and editor usable after the original is missing from its $control",
+  async ({ control, state }) => {
+    const fixture = await mountReport(state);
     try {
-      const { list, removeOriginal, restoreOriginal, openOriginal, openDefault, requestedOriginals } =
-        fixture;
+      const {
+        list,
+        removeOriginal,
+        restoreOriginal,
+        openOriginal,
+        openDefault,
+        requestedOriginals,
+        writeText,
+      } = fixture;
       const user = userEvent.setup({ delay: null });
       const thumbnail = await within(list).findByRole("img", { name: "First" });
       removeOriginal(firstPath);
-      await user.click(control === "caption" ? within(list).getByRole("link", { name: "First" }) : thumbnail);
-      const retry = await screen.findByRole("button", { name: appI18n.t("app.retry") });
+      await user.click(
+        control === "caption"
+          ? within(list).getByRole("link", { name: reportLabel("First again") })
+          : thumbnail,
+      );
+      await screen.findByRole("button", { name: appI18n.t("app.retry") });
       expect(requestedOriginals().map(({ path }) => path)).toEqual([firstPath]);
       expect(openOriginal).not.toHaveBeenCalled();
+      const sidebar = screen.getByRole("complementary");
+      const selectedLabel = control === "caption" ? "First again" : "First";
       const editor = screen.getByRole("textbox");
       await user.type(editor, "Check the latest revision");
+      const copyPath = appI18n.t("chat.screenshot.copyPath");
+      const directCopy = within(sidebar).queryByRole("button", { name: copyPath });
+      if (directCopy === null) {
+        const menuTrigger = within(sidebar)
+          .getAllByRole("button")
+          .find((button) => button.getAttribute("aria-haspopup") === "menu");
+        if (menuTrigger === undefined) throw new Error("The failure view has no file actions");
+        await user.click(menuTrigger);
+        await user.click(await screen.findByRole("menuitem", { name: copyPath }));
+      } else {
+        await user.click(directCopy);
+      }
+      expect(writeText).toHaveBeenCalledWith(firstPath);
+      await user.click(within(sidebar).getByRole("button", { name: "Second" }));
+      expect(await within(sidebar).findByRole("img", { name: "Second" })).toBeVisible();
+      await user.click(within(sidebar).getByRole("button", { name: selectedLabel }));
+      expect(await within(sidebar).findByRole("button", { name: appI18n.t("app.retry") })).toBeVisible();
+      await user.click(within(sidebar).getByRole("button", { name: appI18n.t("app.close") }));
+      await waitFor(() => expect(sidebar).not.toBeInTheDocument());
+      await user.click(
+        control === "caption"
+          ? within(list).getByRole("link", { name: reportLabel("First again") })
+          : thumbnail,
+      );
+      const activeRetry = await screen.findByRole("button", { name: appI18n.t("app.retry") });
+      const beforeRetry = requestedOriginals().length;
       restoreOriginal(firstPath);
-      await user.click(retry);
+      await user.click(activeRetry);
       await waitFor(() => {
-        expect(requestedOriginals().map(({ path }) => path)).toEqual([firstPath, firstPath]);
-        expect(openOriginal.mock.calls[0]?.[0]).toEqual({
+        expect(
+          requestedOriginals()
+            .slice(beforeRetry)
+            .map(({ path }) => path),
+        ).toEqual([firstPath]);
+        expect(openOriginal.mock.calls.at(-1)?.[0]).toEqual({
           kind: "server",
           url: expectedOriginalUrl(firstPath),
         });
       });
+      expect(
+        await within(screen.getByRole("complementary")).findByRole("img", { name: selectedLabel }),
+      ).toBeVisible();
       await user.keyboard("{Escape}");
       expect(editor).toHaveValue("Check the latest revision");
       expect(openDefault).not.toHaveBeenCalled();
@@ -190,6 +257,23 @@ it("opens the server original from the label after the thumbnail fails", async (
       });
     });
     expect(openDefault).not.toHaveBeenCalled();
+  } finally {
+    fixture.dispose();
+  }
+});
+
+it("recognizes the final plain screenshot path when commit completes the line", async () => {
+  const fixture = await mountReport("live");
+  try {
+    const finalPath = "/work/agent/capture à.PNG";
+    await fixture.append(`\r\n\r\n${finalPath}`, 3);
+    expect(fixture.requestedThumbnails().map(({ path }) => path)).not.toContain(finalPath);
+    await fixture.commit(`${report}\r\n\r\n${finalPath}`, 4);
+    expect(await within(fixture.list).findByText(finalPath)).toBeVisible();
+    await waitFor(() => {
+      expect(fixture.requestedThumbnails().map(({ path }) => path)).toContain(finalPath);
+    });
+    expect(fixture.requestedOriginals()).toHaveLength(0);
   } finally {
     fixture.dispose();
   }
@@ -304,22 +388,7 @@ async function mountReport(
           payload: { ...selection, Phase: "commentary", Delta: report.slice(initialPart.length) },
         });
       } else {
-        handler.onEvent({
-          sequence: 2,
-          kind: "committed_row",
-          payload: {
-            ...row(2),
-            Kind: "assistant",
-            User: null,
-            Assistant: {
-              ...selection,
-              Phase: "final_answer",
-              Text: report,
-              CondensedText: "",
-              committed_at_unix_ms: null,
-            },
-          },
-        });
+        handler.onEvent(committedReport(report, 2));
       }
     });
     await within(list).findByRole("link", { name: reportLabel("First") });
@@ -332,14 +401,33 @@ async function mountReport(
         });
       });
     };
-    return { list, ...native, dispose, append };
+    const commit = async (text: string, sequence: number) => {
+      await act(async () => {
+        handler.onEvent(committedReport(text, sequence));
+      });
+    };
+    return { list, ...native, dispose, append, commit };
   } catch (error) {
     dispose();
     throw error;
   }
 }
 
-// Streaming Markdown reveals the letters in separate spans; compare the authored label.
-function reportLabel(label: string) {
-  return (name: string, element: Element) => name === label || element.textContent === label;
+function committedReport(text: string, sequence: number): ChatTranscriptMessage {
+  return {
+    sequence,
+    kind: "committed_row",
+    payload: {
+      ...row(sequence),
+      Kind: "assistant",
+      User: null,
+      Assistant: {
+        ...selection,
+        Phase: "final_answer",
+        Text: text,
+        CondensedText: "",
+        committed_at_unix_ms: null,
+      },
+    },
+  };
 }
