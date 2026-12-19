@@ -2,11 +2,14 @@ package transport
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,19 +31,175 @@ import (
 
 func TestSessionScreenshotOriginalThroughGateway(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
+	assertScreenshotWorkspace(t, fixture)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
 	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
 
 	imagePath := filepath.Join(fixture.appCore.Config().WorkspaceRoot, "revision ó.png")
 	original := screenshotPNG(t)
-	if err := os.WriteFile(imagePath, original, 0600); err != nil {
+	putScreenshot(t, imagePath, original)
+	result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, imagePath)
+	response := fetchScreenshot(t, server, requireScreenshotBodySource(t, result))
+	defer func() { _ = response.Body.Close() }()
+	assertScreenshotHeaders(t, response)
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(len(original))+1))
+	if err != nil || response.ContentLength != int64(len(original)) ||
+		response.Header.Get("Content-Type") != "image/png" || !bytes.Equal(body, original) {
+		t.Fatalf("original reply: status=%d length=%d bytes=%d read=%v",
+			response.StatusCode, response.ContentLength, len(body), err)
+	}
+}
+
+func TestSessionScreenshotLargeThumbnailAndOriginal(t *testing.T) {
+	fixture := newRoutePolicyFixture(t)
+	assertScreenshotWorkspace(t, fixture)
+	server := newScreenshotHTTPTestServer(t, fixture.gateway)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+
+	filePath := filepath.Join(fixture.appCore.Config().WorkspaceRoot, "6K report.png")
+	const width, height = 6144, 3456
+	length, digest := writeScreenshotNoisePNG(t, filePath, width, height)
+	if length <= 20<<20 {
+		t.Fatalf("6K input is only %d bytes; expected >20 MiB", length)
+	}
+
+	t.Run("thumbnail", func(t *testing.T) {
+		result := resolveScreenshot(t, conn, fixture.ownSessionID, filePath, sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_THUMBNAIL)
+		source := requireScreenshotBodySource(t, result)
+		response := fetchScreenshot(t, server, source)
+		defer func() { _ = response.Body.Close() }()
+		assertScreenshotHeaders(t, response)
+		const budget = 256 << 10
+		body, err := io.ReadAll(io.LimitReader(response.Body, budget+1))
+		if err != nil || len(body) > budget || int64(len(body)) != response.ContentLength {
+			t.Fatalf("thumbnail body: bytes=%d expected length=%d read=%v", len(body), response.ContentLength, err)
+		}
+		config, _, err := image.DecodeConfig(bytes.NewReader(body))
+		if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > 960 || config.Height > 960 {
+			t.Fatalf("thumbnail dimensions: %dx%d (decode error=%v)", config.Width, config.Height, err)
+		}
+		aspectDelta := config.Width*height - config.Height*width
+		if aspectDelta < -width || aspectDelta > width {
+			t.Fatalf("thumbnail %dx%d does not preserve the aspect ratio of %dx%d", config.Width, config.Height, width, height)
+		}
+	})
+	t.Run("original", func(t *testing.T) {
+		source := requireScreenshotBodySource(t, resolveScreenshotOriginal(t, conn, fixture.ownSessionID, filePath))
+		response := fetchScreenshot(t, server, source)
+		defer func() { _ = response.Body.Close() }()
+		assertScreenshotHeaders(t, response)
+		if response.ContentLength != length || response.Header.Get("Content-Type") != "image/png" {
+			t.Fatalf("expected PNG of length %d, got %q with length %d", length,
+				response.Header.Get("Content-Type"), response.ContentLength)
+		}
+		hash := sha256.New()
+		count, err := io.Copy(hash, io.LimitReader(response.Body, length+1))
+		if err != nil || count != length || !bytes.Equal(hash.Sum(nil), digest) {
+			t.Fatalf("original body: bytes=%d digest=%x read=%v", count, hash.Sum(nil), err)
+		}
+	})
+}
+
+func TestSessionScreenshotFileAccess(t *testing.T) {
+	fixture := newRoutePolicyFixture(t)
+	assertScreenshotWorkspace(t, fixture)
+	server := newScreenshotHTTPTestServer(t, fixture.gateway)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+	root := fixture.appCore.Config().WorkspaceRoot
+	existingOutside := filepath.Join(fixture.workspaceB, "outside.png")
+	putScreenshot(t, existingOutside, screenshotPNG(t))
+	corrupt := filepath.Join(root, "broken.png")
+	putScreenshot(t, corrupt, []byte("no image data"))
+	disguised := filepath.Join(root, "png-content.jpg")
+	putScreenshot(t, disguised, screenshotPNG(t))
+	directory := filepath.Join(root, "directory.png")
+	if err := os.Mkdir(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, imagePath)
+
+	for _, test := range []struct {
+		name string
+		path string
+		kind sessionpb.ScreenshotFailureKind
+	}{
+		{"missing inside root", filepath.Join(root, "missing.png"), sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_FILE_MISSING},
+		{"existing outside root", existingOutside, sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED},
+		{"missing outside root", filepath.Join(fixture.workspaceB, "missing.png"), sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED},
+		{"corrupt file", corrupt, sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_UNSUPPORTED_IMAGE},
+		{"wrong extension", disguised, sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_UNSUPPORTED_IMAGE},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, test.path)
+			if got := result.GetError().GetScreenshotFailure().GetKind(); got != test.kind {
+				t.Fatalf("resolve original: got %v, want %v", got, test.kind)
+			}
+		})
+	}
+	t.Run("directory cannot be shared as an original", func(t *testing.T) {
+		result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, directory)
+		switch got := result.GetError().GetScreenshotFailure().GetKind(); got {
+		case sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_UNSUPPORTED_IMAGE,
+			sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED:
+		default:
+			t.Fatalf("resolve directory: got %v, want a file or access refusal", got)
+		}
+	})
+}
+
+func assertScreenshotWorkspace(t *testing.T, fixture routePolicyFixture) {
+	t.Helper()
+	target, err := fixture.appCore.MetadataStore().ResolveOptionalSessionExecutionTarget(t.Context(), fixture.ownSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.GetWorkspaceId() != fixture.bindingA.WorkspaceID {
+		t.Fatalf("test Session workspace = %q, want %q", target.GetWorkspaceId(), fixture.bindingA.WorkspaceID)
+	}
+}
+
+func putScreenshot(t *testing.T, path string, body []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeScreenshotNoisePNG(t *testing.T, path string, width, height int) (int64, []byte) {
+	t.Helper()
+	screenshot := image.NewRGBA(image.Rect(0, 0, width, height))
+	rng := rand.New(rand.NewPCG(50, 8027))
+	for i := 0; i < len(screenshot.Pix); i += 4 {
+		binary.LittleEndian.PutUint32(screenshot.Pix[i:], rng.Uint32()|0xff000000)
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.New()
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	encodeErr := encoder.Encode(io.MultiWriter(file, hash), screenshot)
+	closeErr := file.Close()
+	if err := errors.Join(encodeErr, closeErr); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size(), hash.Sum(nil)
+}
+
+func requireScreenshotBodySource(t *testing.T, result *sessionpb.ScreenshotSourceResult) *sessionpb.ScreenshotBodySource {
+	t.Helper()
 	source := result.GetSuccess().GetBodySource()
 	if source == nil {
 		t.Fatalf("expected source for an existing PNG in the attached Session; got %v", result.GetError().GetScreenshotFailure().GetKind())
 	}
+	return source
+}
+
+func fetchScreenshot(t *testing.T, server *httptest.Server, source *sessionpb.ScreenshotBodySource) *http.Response {
+	t.Helper()
 	relative, err := url.ParseRequestURI(source.GetUrl())
 	if err != nil || relative.IsAbs() || relative.Host != "" || relative.Path != ScreenshotBodyPath {
 		t.Fatal("expected a relative screenshot body URL on the current server")
@@ -49,12 +208,15 @@ func TestSessionScreenshotOriginalThroughGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal("fetch screenshot body")
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(len(original))+1))
-	if err != nil || response.StatusCode != http.StatusOK || response.ContentLength != int64(len(original)) ||
-		response.Header.Get("Content-Type") != "image/png" || !bytes.Equal(body, original) {
-		t.Fatalf("original reply: status=%d length=%d bytes=%d read=%v",
-			response.StatusCode, response.ContentLength, len(body), err)
+	return response
+}
+
+func assertScreenshotHeaders(t *testing.T, response *http.Response) {
+	t.Helper()
+	if response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" ||
+		response.Header.Get("X-Content-Type-Options") != "nosniff" || response.ContentLength <= 0 {
+		t.Fatalf("screenshot HTTP reply: status=%d length=%d cache-control=%q content-type-options=%q",
+			response.StatusCode, response.ContentLength, response.Header.Get("Cache-Control"), response.Header.Get("X-Content-Type-Options"))
 	}
 }
 
@@ -184,11 +346,16 @@ func attachScreenshotProject(t *testing.T, server *httptest.Server, projectID st
 
 func resolveScreenshotOriginal(t *testing.T, conn *websocket.Conn, sessionID, path string) *sessionpb.ScreenshotSourceResult {
 	t.Helper()
+	return resolveScreenshot(t, conn, sessionID, path, sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_ORIGINAL)
+}
+
+func resolveScreenshot(t *testing.T, conn *websocket.Conn, sessionID, path string, kind sessionpb.ScreenshotSourceKind) *sessionpb.ScreenshotSourceResult {
+	t.Helper()
 	result := &sessionpb.ScreenshotSourceResult{}
-	callGatewayDescriptor(t, conn, "screenshot-original", screenshotReadMethod("ResolveScreenshotSource"), &sessionpb.ScreenshotSourceRequest{
+	callGatewayDescriptor(t, conn, "screenshot-source", screenshotReadMethod("ResolveScreenshotSource"), &sessionpb.ScreenshotSourceRequest{
 		SessionId: protoapi.SessionSelectorToProto(requestfixture.SessionID(t, sessionID)),
 		Path:      path,
-		Kind:      sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_ORIGINAL,
+		Kind:      kind,
 	}, result)
 	return result
 }

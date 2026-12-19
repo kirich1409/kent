@@ -18,6 +18,7 @@ import {
   worktreeBrowserFixtureRoute,
   workspaceWorktreeBrowserFixtureRoute,
   sessionSettingsSubscriptionRoute,
+  type FakeRoute,
 } from "@/test-support/api";
 import {
   ChatPromptPresenceProvider,
@@ -143,12 +144,22 @@ function sessionWithPrompts(
   selected: ChatDestinationOpening = { kind: "session", ...sessionTarget },
   contextualContent?: ReactNode,
   skipAnimations = true,
+  supplied: Readonly<{
+    routes?: readonly FakeRoute[];
+    nativeBridge?: TestAppServices["nativeBridge"];
+    endpoint?: string;
+  }> = {},
 ) {
-  const services = createTestServices([
-    worktreeBrowserFixtureRoute(),
-    workspaceWorktreeBrowserFixtureRoute(),
-    sessionSettingsSubscriptionRoute(),
-  ]);
+  const baseServices = createTestServices(
+    [
+      worktreeBrowserFixtureRoute(),
+      workspaceWorktreeBrowserFixtureRoute(),
+      sessionSettingsSubscriptionRoute(),
+      ...(supplied.routes ?? []),
+    ],
+    supplied.nativeBridge,
+  );
+  const services = { ...baseServices, endpoint: supplied.endpoint ?? baseServices.endpoint };
   const settings = vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();

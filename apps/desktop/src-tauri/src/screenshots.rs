@@ -348,3 +348,7 @@ pub fn dispatch_file_drop<R: Runtime>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "screenshots_tests.rs"]
+mod tests;
