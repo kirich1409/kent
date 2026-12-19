@@ -1,7 +1,12 @@
 import { expect, it } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { NativeScreenshotSaveDestination } from "@app/native-bridge";
+import type { NativeScreenshotFailure, NativeScreenshotSaveDestination } from "@app/native-bridge";
+import { create, encode } from "@app/server-api-contract";
+import {
+  ScreenshotFailureKind,
+  ScreenshotFailureSchema,
+} from "@app/server-api-contract/gen/kent/api/session/screenshot_pb";
 import { appI18n } from "@/i18n";
 import { screenshotFileIdentity } from "@/test-support/api";
 import {
@@ -254,6 +259,52 @@ it("opens the server original from the label after the thumbnail fails", async (
   }
 });
 
+it.each(["live", "committed"] as const)(
+  "requests a fresh original source on explicit Retry after an expired HTTP grant in a %s report",
+  async (state) => {
+    const fixture = await mountReport(state, undefined, { issueDistinctOriginalUrls: true });
+    try {
+      const { list, openOriginal, openDefault, requestedOriginals, originalUrl } = fixture;
+      const expired: NativeScreenshotFailure = {
+        kind: "server_failure",
+        status: 403,
+        body: Array.from(
+          encode(
+            ScreenshotFailureSchema,
+            create(ScreenshotFailureSchema, { kind: ScreenshotFailureKind.ACCESS_DENIED }),
+          ),
+        ),
+      };
+      openOriginal.mockRejectedValueOnce(expired);
+      const user = userEvent.setup({ delay: null });
+      const thumbnail = await within(list).findByRole("img", { name: "First" });
+      await user.click(thumbnail);
+      const viewer = await screen.findByRole("complementary");
+      const retry = await within(viewer).findByRole("button", { name: appI18n.t("app.retry") });
+      expect(within(viewer).queryByRole("img", { name: "First" })).not.toBeInTheDocument();
+      expect(requestedOriginals()).toHaveLength(1);
+      expect(openOriginal.mock.calls.map(([source]) => source)).toEqual([
+        { kind: "server", url: originalUrl(firstPath, 1) },
+      ]);
+      await user.click(retry);
+      expect(await within(viewer).findByRole("img", { name: "First" })).toBeVisible();
+      expect(within(viewer).queryByRole("button", { name: appI18n.t("app.retry") })).not.toBeInTheDocument();
+      const request = [firstPath, { case: "sessionId" as const, value: target.sessionID }];
+      expect(requestedOriginals().map(({ path, sessionId }) => [path, sessionId?.value])).toEqual([
+        request,
+        request,
+      ]);
+      expect(openOriginal.mock.calls.map(([source]) => source)).toEqual([
+        { kind: "server", url: originalUrl(firstPath, 1) },
+        { kind: "server", url: originalUrl(firstPath, 2) },
+      ]);
+      expect(openDefault).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  },
+);
+
 it("recognizes the final plain screenshot path when commit completes the line", async () => {
   const fixture = await mountReport("live");
   try {
@@ -458,6 +509,8 @@ it.each([
   { state: "committed", reply: "unconfirmed" },
   { state: "committed", reply: "uncorrelated" },
   { state: "committed", reply: "invalid-result" },
+  { state: "live", reply: "access-denied" },
+  { state: "committed", reply: "access-denied" },
   { state: "committed", reply: "confirmed" },
 ] as const)(
   "uses the $reply proof outcome for a $state screenshot on a loopback connection",

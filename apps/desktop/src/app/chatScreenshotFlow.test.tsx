@@ -207,6 +207,46 @@ it.each([
   12000,
 );
 
+it.each(["panel", "full window"] as const)(
+  "offers Zoom and Fit for the selected screenshot in the %s",
+  async (surface) => {
+    const previousWidth = window.innerWidth;
+    if (!Reflect.set(window, "innerWidth", 1200)) throw new Error("Could not set test viewport width");
+    const geometry = installVirtualizedScrollGeometry(600);
+    const { view, openOriginal, requestedOriginals } =
+      mountRemoteScreenshotSession(MeasuredScreenshotSidebar);
+    try {
+      const { list } = await seedScreenshotSession(view, geometry);
+      const user = userEvent.setup({ delay: null });
+      await within(list).findByRole("img", { name: "First" });
+      await user.click(
+        surface === "panel"
+          ? within(list).getByRole("img", { name: "First" })
+          : within(list).getByRole("button", { name: appI18n.t("app.expand") }),
+      );
+      const viewer = await screen.findByRole(surface === "panel" ? "complementary" : "dialog");
+      expect(await within(viewer).findByRole("img", { name: "First" })).toBeVisible();
+      const issued = requestedOriginals();
+      expect(issued.map(({ path }) => path)).toEqual(["/work/first.png"]);
+      expect(openOriginal).toHaveBeenCalledTimes(1);
+      for (const label of [appI18n.t("chat.screenshot.zoomIn"), appI18n.t("chat.screenshot.fitView")]) {
+        const action = within(viewer).getByRole("button", { name: label });
+        expect(action).toBeVisible();
+        expect(action).toBeEnabled();
+        expect(action).not.toHaveAttribute("aria-disabled", "true");
+        await user.click(action);
+        expect(within(viewer).getByRole("img", { name: "First" })).toBeVisible();
+        expect(requestedOriginals()).toEqual(issued);
+        expect(openOriginal).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      view.unmount();
+      geometry.restore();
+      Reflect.set(window, "innerWidth", previousWidth);
+    }
+  },
+);
+
 it("keeps the transcript at the tail when the last screenshot thumbnail increases its row height", async () => {
   const geometry = installVirtualizedScrollGeometry(600);
   const thumbnailReply = deferred<ReturnType<typeof screenshotThumbnail>>();

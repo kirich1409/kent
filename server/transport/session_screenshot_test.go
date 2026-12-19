@@ -28,7 +28,6 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/net/websocket"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -498,18 +497,7 @@ func TestSessionScreenshotWorkspaceUnlink(t *testing.T) {
 
 func assertScreenshotBodyFailure(t *testing.T, response *http.Response, status int, kind sessionpb.ScreenshotFailureKind) {
 	t.Helper()
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != status || response.Header.Get("Content-Type") != "application/protobuf" {
-		t.Fatalf("screenshot refusal: status=%d type=%q", response.StatusCode, response.Header.Get("Content-Type"))
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<10))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var failure sessionpb.ScreenshotFailure
-	if err := proto.Unmarshal(body, &failure); err != nil || failure.GetKind() != kind {
-		t.Fatalf("screenshot refusal: kind=%v decode=%v", failure.GetKind(), err)
-	}
+	requestfixture.AssertScreenshotBodyFailure(t, response, status, kind)
 }
 
 func assertScreenshotWorkspace(t *testing.T, fixture routePolicyFixture) {
@@ -566,15 +554,7 @@ func requireScreenshotBodySource(t *testing.T, result *sessionpb.ScreenshotSourc
 
 func fetchScreenshot(t *testing.T, server *httptest.Server, source *sessionpb.ScreenshotBodySource) *http.Response {
 	t.Helper()
-	relative, err := url.ParseRequestURI(source.GetUrl())
-	if err != nil || relative.IsAbs() || relative.Host != "" || relative.Path != ScreenshotBodyPath {
-		t.Fatal("expected a relative screenshot body URL on the current server")
-	}
-	response, err := server.Client().Get(server.URL + relative.RequestURI())
-	if err != nil {
-		t.Fatal("fetch screenshot body")
-	}
-	return response
+	return requestfixture.FetchScreenshot(t, server.Client(), server.URL, ScreenshotBodyPath, source)
 }
 
 func assertScreenshotHeaders(t *testing.T, response *http.Response) {

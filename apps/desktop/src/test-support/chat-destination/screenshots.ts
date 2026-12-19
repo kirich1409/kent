@@ -47,7 +47,7 @@ function screenshotHandshake(input: ScreenshotHandshakeFixture) {
 
 export function screenshotProofReply(
   request: NativeScreenshotProofRequest,
-  reply: "confirmed" | "uncorrelated" | "invalid-result",
+  reply: "confirmed" | "uncorrelated" | "invalid-result" | "access-denied",
 ) {
   const handshake = ConnectionService.method.handshake;
   const verify = ReadService.method.verifyScreenshotLocalAccess;
@@ -60,6 +60,20 @@ export function screenshotProofReply(
     if (reply === "invalid-result") {
       binaryAckUnvalidated(peer, 0, verify, {
         result: create(verify.output, { outcome: { case: "success", value: {} } }),
+      });
+      return;
+    }
+    if (reply === "access-denied") {
+      binaryAck(peer, 0, verify, {
+        result: create(verify.output, {
+          outcome: {
+            case: "error",
+            value: {
+              code: "screenshot_failure",
+              detail: { case: "screenshotFailure", value: { kind: ScreenshotFailureKind.ACCESS_DENIED } },
+            },
+          },
+        }),
       });
       return;
     }
@@ -115,6 +129,7 @@ export function mountRemoteScreenshotSession(
     contextualContent?: Parameters<typeof sessionWithPrompts>[2];
     transcriptHandshake?: ScreenshotHandshakeFixture;
     tunnel?: Readonly<{ resolveHandshake: ScreenshotHandshakeFixture; socketPath: string }>;
+    issueDistinctOriginalUrls?: boolean;
   }> = {},
 ) {
   const endpoint = options.tunnel === undefined ? remoteEndpoint : tunnelEndpoint;
@@ -142,6 +157,7 @@ export function mountRemoteScreenshotSession(
     .mockResolvedValue({ kind: "unconfirmed" });
   const failures = new Map<string, ScreenshotFailureKind>();
   let pendingCopy: Promise<null> | null = null;
+  let originalIssues = 0;
   const bridge = {
     ...base,
     screenshots: {
@@ -203,13 +219,17 @@ export function mountRemoteScreenshotSession(
             },
           });
         }
+        const grant =
+          request.kind === ScreenshotSourceKind.ORIGINAL && options.issueDistinctOriginalUrls === true
+            ? ++originalIssues
+            : undefined;
         return create(resolveSource.output, {
           outcome: {
             case: "success",
             value: {
               source: {
                 case: "bodySource",
-                value: { url: bodyPath(request.kind, request.path) },
+                value: { url: bodyPath(request.kind, request.path, grant) },
               },
             },
           },
@@ -239,7 +259,8 @@ export function mountRemoteScreenshotSession(
     saveCopy,
     exchangeLocalProof,
     inspectOrActLocally,
-    originalUrl: (path: string) => bodyUrl(ScreenshotSourceKind.ORIGINAL, path, endpoint),
+    originalUrl: (path: string, grant?: number) =>
+      bodyUrl(ScreenshotSourceKind.ORIGINAL, path, endpoint, grant),
     copyUrl: (path: string) => bodyUrl(ScreenshotSourceKind.COPY, path, endpoint),
     holdCopyResolution: (reply: Promise<null>) => {
       pendingCopy = reply;
@@ -257,8 +278,9 @@ export function mountRemoteScreenshotSession(
   };
 }
 
-function bodyPath(kind: ScreenshotSourceKind, path: string) {
+function bodyPath(kind: ScreenshotSourceKind, path: string, grant?: number) {
   const search = new URLSearchParams({ kind: String(kind), path });
+  if (grant !== undefined) search.set("capability", String(grant));
   return `/session-screenshot?${search}`;
 }
 
@@ -266,10 +288,10 @@ export function expectedOriginalUrl(path: string) {
   return bodyUrl(ScreenshotSourceKind.ORIGINAL, path, remoteEndpoint);
 }
 
-function bodyUrl(kind: ScreenshotSourceKind, path: string, endpoint: string) {
+function bodyUrl(kind: ScreenshotSourceKind, path: string, endpoint: string, grant?: number) {
   const base = new URL(endpoint);
   base.protocol = "http:";
-  return new URL(bodyPath(kind, path), base).href;
+  return new URL(bodyPath(kind, path, grant), base).href;
 }
 
 // Streaming Markdown reveals letters in separate spans; compare the authored label.

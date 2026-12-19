@@ -891,18 +891,22 @@ fn proof_directory() -> tempfile::TempDir {
 }
 
 #[cfg(unix)]
-fn proof_listener(directory: &Path) -> (std::os::unix::net::UnixListener, ProofRequest) {
-    use std::os::unix::fs::PermissionsExt;
-    let socket_path = directory.join("rpc.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let request = ProofRequest {
-        socket_path: socket_path.to_str().unwrap().to_owned(),
+fn proof_request(directory: &Path) -> ProofRequest {
+    ProofRequest {
+        socket_path: directory.join("rpc.sock").to_str().unwrap().to_owned(),
         root_id: directory.file_name().unwrap().to_str().unwrap().to_owned(),
         handshake_frame: vec![11, 12, 13],
         verify_frame: vec![21, 22, 23],
-    };
+    }
+}
+
+#[cfg(unix)]
+fn proof_listener(directory: &Path) -> (std::os::unix::net::UnixListener, ProofRequest) {
+    use std::os::unix::fs::PermissionsExt;
+    let request = proof_request(directory);
+    let listener = std::os::unix::net::UnixListener::bind(&request.socket_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::fs::set_permissions(&request.socket_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     (listener, request)
 }
 
@@ -971,6 +975,137 @@ fn local_proof_refuses_wrong_address_root_and_modes_before_connecting() {
         );
         assert!(require_success(result).is_none(), "{case:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a non-root Desktop test process and passwordless sudo for a fixture listener"]
+fn local_proof_checks_linux_peer_uid_after_socket_owner() {
+    use serde::Deserialize;
+    use std::{
+        os::unix::fs::{FileTypeExt, MetadataExt},
+        process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    };
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(tag = "phase", rename_all = "snake_case")]
+    enum PeerStatus {
+        Ready {
+            listener_uid: u32,
+            owner_uid: u32,
+        },
+        OwnerChanged {
+            owner_uid: u32,
+            owner_refused_before_connect: bool,
+        },
+        Observed {
+            eof: bool,
+            queue_empty: bool,
+        },
+    }
+
+    struct Peer {
+        process: Child,
+        input: Option<ChildStdin>,
+        output: BufReader<ChildStdout>,
+    }
+
+    impl Peer {
+        fn status(&mut self) -> PeerStatus {
+            let mut line = String::new();
+            assert_ne!(
+                self.output.read_line(&mut line).unwrap(),
+                0,
+                "peer exited before reporting its phase"
+            );
+            serde_json::from_str(&line).expect("peer status")
+        }
+
+        fn observe(&mut self) -> PeerStatus {
+            self.input.as_mut().unwrap().write_all(b"1").unwrap();
+            self.status()
+        }
+    }
+
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            drop(self.input.take());
+            let _ = self.process.wait();
+        }
+    }
+
+    let uid = rustix::process::getuid().as_raw();
+    assert_ne!(uid, 0, "Desktop test must use a non-root UID");
+    let directory = proof_directory();
+    let mut process = Command::new("sudo")
+        .args([
+            "-n",
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-u",
+            "-c",
+            include_str!("../testdata/screenshot_peer.py"),
+            &proof_request(directory.path()).socket_path,
+            &uid.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start privileged Unix peer fixture");
+    let mut peer = Peer {
+        input: process.stdin.take(),
+        output: BufReader::new(process.stdout.take().unwrap()),
+        process,
+    };
+    let ready = peer.status();
+    let app = app();
+    let main = window(&app, "main");
+    let exchange = |phase, expected_owner| {
+        let request = proof_request(directory.path());
+        let socket = std::fs::symlink_metadata(&request.socket_path).unwrap();
+        assert!(socket.file_type().is_socket());
+        assert_eq!(socket.uid(), expected_owner);
+        assert_eq!(socket.mode() & 0o777, 0o600);
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                exchange_screenshot_local_proof(main.clone(), phase, request),
+            )
+            .await
+            .expect("exchange completed")
+        })
+    };
+    assert_eq!(
+        ready,
+        PeerStatus::Ready {
+            listener_uid: 0,
+            owner_uid: 0
+        }
+    );
+    eprintln!("Desktop uid={uid}; listener uid=0; initial socket owner uid=0");
+    let owner_result = exchange("owner".to_owned(), 0);
+    let owner_changed = peer.observe();
+    assert_eq!(
+        owner_changed,
+        PeerStatus::OwnerChanged {
+            owner_uid: uid,
+            owner_refused_before_connect: true,
+        }
+    );
+    eprintln!("owner check: no connection; socket owner is now uid={uid}");
+    assert!(require_success(owner_result).is_none());
+    let peer_result = exchange("peer".to_owned(), uid);
+    assert!(require_success(peer_result).is_none());
+    assert_eq!(
+        peer.observe(),
+        PeerStatus::Observed {
+            eof: true,
+            queue_empty: true
+        }
+    );
+    assert!(peer.process.wait().unwrap().success());
+    eprintln!("peer check: listener uid=0, socket owner uid={uid}, one accept, EOF before first byte, unconfirmed");
 }
 
 #[cfg(unix)]

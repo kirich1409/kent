@@ -1,15 +1,19 @@
 package startup
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"core/internal/testharness/requestfixture"
 	session "core/server/sessionstore"
@@ -52,17 +56,13 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 	}
 	sessionID := created.Meta().SessionID
 	path := filepath.Join(secondary.CanonicalRoot, "local revision.png")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	pixels := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	pixels.SetRGBA(1, 0, color.RGBA{R: 111, A: 255})
-	if err := png.Encode(file, pixels); err != nil {
-		_ = file.Close()
+	var original bytes.Buffer
+	if err := png.Encode(&original, pixels); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Close(); err != nil {
+	if err := os.WriteFile(path, original.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	socket, hasUnix, err := config.ServerLocalRPCSocketPath(cfg.PersistenceRoot)
@@ -78,7 +78,18 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 		Workspace: &connectionpb.AttachProjectRequest_WorkspaceId{WorkspaceId: project.WorkspaceID},
 	}
 	read := sessionpb.File_kent_api_session_session_proto.Services().ByName("ReadService").Methods()
-	start := func(t *testing.T) (*websocket.Conn, func()) {
+	connect := func(t *testing.T) *websocket.Conn {
+		t.Helper()
+		ordinary := requestfixture.DialBinary(t, "tcp", tcp)
+		requestfixture.Handshake(t, ordinary)
+		var attached connectionpb.AttachProjectResult
+		requestfixture.CallDescriptor(t, ordinary, "project", connectionService.Methods().ByName("AttachProject"), attach, &attached)
+		if attached.GetSuccess() == nil {
+			t.Fatalf("attach Project: %v", attached.GetError())
+		}
+		return ordinary
+	}
+	start := func(t *testing.T) func() {
 		t.Helper()
 		rpc, err := server.startRPC()
 		if err != nil {
@@ -89,33 +100,35 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 			rpc.wait()
 		})
 		t.Cleanup(stop)
-		ordinary := requestfixture.DialBinary(t, "tcp", tcp)
-		requestfixture.Handshake(t, ordinary)
-		var attached connectionpb.AttachProjectResult
-		requestfixture.CallDescriptor(t, ordinary, "project", connectionService.Methods().ByName("AttachProject"), attach, &attached)
-		if attached.GetSuccess() == nil {
-			t.Fatalf("attach Project: %v", attached.GetError())
-		}
-		return ordinary, stop
+		return stop
 	}
-	resolve := func(t *testing.T, ordinary *websocket.Conn) *sessionpb.ScreenshotLocalProbe {
+	resolve := func(t *testing.T, ordinary *websocket.Conn, kind sessionpb.ScreenshotSourceKind) *sessionpb.ScreenshotSourceSuccess {
 		t.Helper()
 		var resolved sessionpb.ScreenshotSourceResult
 		requestfixture.CallDescriptor(t, ordinary, "resolve-probe", read.ByName("ResolveScreenshotSource"),
 			&sessionpb.ScreenshotSourceRequest{
 				SessionId: requestfixture.Selector(t, sessionID),
 				Path:      path,
-				Kind:      sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_LOCAL_ACCESS,
+				Kind:      kind,
 			}, &resolved)
+		if resolved.GetSuccess() == nil {
+			t.Fatalf("Resolve %v for existing PNG in attached Session: code=%q kind=%v",
+				kind, resolved.GetError().GetCode(), resolved.GetError().GetScreenshotFailure().GetKind())
+		}
+		return resolved.GetSuccess()
+	}
+	probeFrom := func(t *testing.T, ordinary *websocket.Conn) *sessionpb.ScreenshotLocalProbe {
+		t.Helper()
+		resolved := resolve(t, ordinary, sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_LOCAL_ACCESS)
 		if !hasUnix {
-			if resolved.GetSuccess().GetUnavailable() == nil {
-				t.Fatalf("expected unavailable without a Unix listener, got %v", resolved.GetError().GetScreenshotFailure().GetKind())
+			if resolved.GetUnavailable() == nil {
+				t.Fatal("expected unavailable without a Unix listener")
 			}
 			return nil
 		}
-		probe := resolved.GetSuccess().GetProbe()
+		probe := resolved.GetProbe()
 		if probe == nil || probe.GetSocketPath() != socket {
-			t.Fatalf("expected probe for the actual listening socket, got %v", resolved.GetError().GetScreenshotFailure().GetKind())
+			t.Fatal("expected probe for the actual listening socket")
 		}
 		return probe
 	}
@@ -128,7 +141,93 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 			&sessionpb.VerifyScreenshotLocalAccessRequest{Capability: probe.GetCapability()}, &verified)
 		return &verified
 	}
-	issuer, stop := start(t)
+	t.Run("expiration", func(t *testing.T) {
+		start(t)
+		client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		defer client.CloseIdleConnections()
+		kinds := []sessionpb.ScreenshotSourceKind{
+			sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_THUMBNAIL,
+			sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_ORIGINAL,
+			sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_COPY,
+		}
+		fetch := func(t *testing.T, source *sessionpb.ScreenshotBodySource) *http.Response {
+			t.Helper()
+			return requestfixture.FetchScreenshot(t, client, "http://"+tcp, transport.ScreenshotBodyPath, source)
+		}
+		sources := make(map[sessionpb.ScreenshotSourceKind]*sessionpb.ScreenshotBodySource)
+		var probe *sessionpb.ScreenshotLocalProbe
+		var lastIssued time.Time
+		issueAndRead := func(t *testing.T) {
+			t.Helper()
+			ordinary := connect(t)
+			for _, kind := range kinds {
+				t.Run(kind.String(), func(t *testing.T) {
+					source := resolve(t, ordinary, kind).GetBodySource()
+					if source == nil {
+						t.Fatal("Resolve did not return a body source")
+					}
+					sources[kind] = source
+					lastIssued = time.Now()
+					response := fetch(t, source)
+					defer func() { _ = response.Body.Close() }()
+					if response.StatusCode != http.StatusOK {
+						t.Fatalf("GET with fresh grant: status=%d", response.StatusCode)
+					}
+					body, err := io.ReadAll(io.LimitReader(response.Body, (256<<10)+1))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if kind == sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_THUMBNAIL {
+						if _, _, err := image.Decode(bytes.NewReader(body)); err != nil {
+							t.Fatalf("decode thumbnail: %v", err)
+						}
+					} else if !bytes.Equal(body, original.Bytes()) {
+						t.Fatal("GET did not return the original PNG bytes")
+					}
+					t.Logf("GET status=%d elapsed=%v", response.StatusCode, time.Since(lastIssued))
+				})
+			}
+			if hasUnix {
+				t.Run("UDS", func(t *testing.T) {
+					probe = probeFrom(t, ordinary)
+					lastIssued = time.Now()
+					result := verify(t, "unix", socket, probe)
+					assertScreenshotFileIdentity(t, path, result.GetSuccess().GetFileIdentity())
+					t.Logf("UDS verified file identity elapsed=%v", time.Since(lastIssued))
+				})
+			}
+		}
+		if !t.Run("fresh", issueAndRead) {
+			return
+		}
+		time.Sleep(time.Until(lastIssued.Add(32 * time.Second)))
+		t.Run("expired", func(t *testing.T) {
+			const denied = sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED
+			for _, kind := range kinds {
+				t.Run(kind.String(), func(t *testing.T) {
+					requestfixture.AssertScreenshotBodyFailure(t, fetch(t, sources[kind]), http.StatusForbidden, denied)
+					t.Logf("GET status=%d kind=%v elapsed=%v since last issue", http.StatusForbidden, denied, time.Since(lastIssued))
+				})
+			}
+			if hasUnix {
+				t.Run("UDS", func(t *testing.T) {
+					result := verify(t, "unix", socket, probe)
+					failure := result.GetError()
+					if failure.GetCode() != "screenshot_failure" || failure.GetScreenshotFailure().GetKind() != denied ||
+						result.GetSuccess() != nil {
+						t.Fatalf("Verify after expiration: code=%q kind=%v success=%t",
+							failure.GetCode(), failure.GetScreenshotFailure().GetKind(), result.GetSuccess() != nil)
+					}
+					t.Logf("UDS kind=%v elapsed=%v since last issue", denied, time.Since(lastIssued))
+				})
+			}
+		})
+		t.Run("refreshed", issueAndRead)
+	})
+	stop := start(t)
+	issuer := connect(t)
 	t.Run("issuer", func(t *testing.T) {
 		if hasUnix {
 			t.Run("wrong protocol", func(t *testing.T) {
@@ -157,7 +256,7 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 			})
 		}
 		t.Run("issue proof", func(t *testing.T) {
-			probe := resolve(t, issuer)
+			probe := probeFrom(t, issuer)
 			if hasUnix {
 				assertScreenshotFileIdentity(t, path, verify(t, "unix", socket, probe).GetSuccess().GetFileIdentity())
 			}
@@ -167,14 +266,15 @@ func TestSessionScreenshotProofUsesTheListeningGateway(t *testing.T) {
 		return
 	}
 	t.Run("replacement", func(t *testing.T) {
-		previous := resolve(t, issuer)
+		previous := probeFrom(t, issuer)
 		// Restart the listeners over the same Core, Session, file and signing authority.
 		stop()
-		ordinary, _ := start(t)
+		start(t)
+		ordinary := connect(t)
 		if got := verify(t, "unix", socket, previous).GetError().GetScreenshotFailure().GetKind(); got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED {
 			t.Errorf("previous Gateway proof error = %v, want access denied", got)
 		}
-		probe := resolve(t, ordinary)
+		probe := probeFrom(t, ordinary)
 		if got := verify(t, "tcp", tcp, probe).GetError().GetScreenshotFailure().GetKind(); got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_NOT_LOCAL {
 			t.Fatalf("TCP proof error = %v, want not local", got)
 		}

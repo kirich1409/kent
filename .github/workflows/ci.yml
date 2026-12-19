@@ -362,6 +362,10 @@ jobs:
       # The signer runs from the apps workspace, so the key path must be absolute
       # ($RUNNER_TEMP); the signed debug artifacts are discarded.
       - name: Build desktop bundle (unsigned, debug)
+        id: linux-desktop-bundle
         run: just build _desktop-ci-debug "$RUNNER_TEMP/ci-updater.key"
       - name: Test Linux native Desktop
         run: just _lint _desktop-native test
+      - name: Test Linux screenshot proof with two UIDs
+        if: ${{ !cancelled() && steps.linux-desktop-bundle.outcome == 'success' }}
+        run: just _lint _desktop-native test --lib screenshots::tests::local_proof_checks_linux_peer_uid_after_socket_owner -- --exact --ignored --nocapture
