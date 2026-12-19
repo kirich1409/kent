@@ -8,3 +8,4 @@ export {
   sessionSettingsRead,
   sessionWithPrompts,
 } from "./fixture";
+export { expectedOriginalUrl, mountRemoteScreenshotSession } from "./screenshots";

@@ -49,17 +49,13 @@ it.each([
     });
     expect(result).toBe("created");
     expect(createCalls).toHaveLength(1);
-    const [create] = createCalls;
-    if (typeof create !== "object" || create === null || !("options" in create)) {
-      throw new Error("Missing native WebView creation options");
-    }
-    const { options } = create;
-    if (typeof options !== "object" || options === null) {
-      throw new Error("Invalid native WebView creation options");
-    }
-    expect(options).toMatchObject({ label: "native-dialog-chat-report" });
+    expect(createCalls).toMatchObject([{ options: { label: "native-dialog-chat-report" } }]);
     // Tauri defaults to native drag enabled when dragDropEnabled is omitted.
-    const handler = "dragDropEnabled" in options ? options.dragDropEnabled : true;
-    expect(handler).toBe(nativeDrop);
+    const disabled = [{ options: { dragDropEnabled: false } }];
+    if (nativeDrop) {
+      expect(createCalls).not.toMatchObject(disabled);
+    } else {
+      expect(createCalls).toMatchObject(disabled);
+    }
   },
 );

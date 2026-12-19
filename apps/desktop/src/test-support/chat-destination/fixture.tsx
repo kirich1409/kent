@@ -143,8 +143,8 @@ function sessionWithPrompts(
   configure?: (services: TestAppServices) => void,
   selected: ChatDestinationOpening = { kind: "session", ...sessionTarget },
   contextualContent?: ReactNode,
-  skipAnimations = true,
   supplied: Readonly<{
+    skipAnimations?: boolean;
     routes?: readonly FakeRoute[];
     nativeBridge?: TestAppServices["nativeBridge"];
     endpoint?: string;
@@ -177,7 +177,10 @@ function sessionWithPrompts(
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockReturnValue(response.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   configure?.(services);
-  const view = renderDestination(services, client, selected, { contextualContent, skipAnimations });
+  const view = renderDestination(services, client, selected, {
+    contextualContent,
+    skipAnimations: supplied.skipAnimations ?? true,
+  });
   return { ...view, services, handlers, settings, pending, answer, client, response };
 }
 
