@@ -41,6 +41,20 @@ impl Drop for WindowOperation<'_> {
 }
 
 impl ScreenshotState {
+    pub(crate) fn original_response(
+        &self,
+        _webview_label: &str,
+        _request: http::Request<Vec<u8>>,
+    ) -> http::Response<Vec<u8>> {
+        let mut response = http::Response::new(Vec::new());
+        *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
+        response.headers_mut().insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        response
+    }
+
     fn start(&self, label: &str, operation_id: String) -> Result<WindowOperation<'_>, Failure> {
         let key = (label.to_owned(), operation_id);
         let mut pending = self.pending.lock().expect("screenshot operation lock");
@@ -254,17 +268,12 @@ pub fn close_window<R: Runtime>(window: &Window<R>) {
 }
 
 pub fn serve_original<R: Runtime>(
-    _context: UriSchemeContext<'_, R>,
-    _request: http::Request<Vec<u8>>,
+    context: UriSchemeContext<'_, R>,
+    request: http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
-    let mut response = http::Response::new(Vec::new());
-    *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
-    response.headers_mut().insert(
-        http::header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
-    );
-    responder.respond(response);
+    let state = context.app_handle().state::<ScreenshotState>();
+    responder.respond(state.original_response(context.webview_label(), request));
 }
 
 #[tauri::command]
