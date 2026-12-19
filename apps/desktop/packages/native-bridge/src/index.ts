@@ -356,8 +356,11 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       fileDrops: (reportOverflow) =>
         nativeObservation(async (handler) => {
           if (platform === "windows") return () => undefined;
-          return getCurrentWebviewWindow().listen<readonly NativeDroppedFile[]>(droppedFilesEvent, (event) =>
-            handler(event.payload),
+          return getCurrentWebviewWindow().listen<readonly NativeDroppedFile[]>(
+            droppedFilesEvent,
+            (event) => {
+              handler(event.payload);
+            },
           );
         }, reportOverflow),
       async setCurrentGlassTint(tint: NativeWindowGlassTint | null): Promise<NativeWindowGlassStatus> {

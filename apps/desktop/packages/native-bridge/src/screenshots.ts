@@ -82,12 +82,10 @@ async function invokeScreenshotOperation<Result>(
 ): Promise<Result> {
   signal?.throwIfAborted();
   const operationId = crypto.randomUUID();
-  const cancel = async () => {
-    try {
-      await invoke("cancel_screenshot_operation", { operationId });
-    } catch (error) {
-      console.error("Could not cancel native screenshot operation", error);
-    }
+  const cancel = () => {
+    void invoke("cancel_screenshot_operation", { operationId }).catch((cause: unknown) => {
+      reportError(new Error("Could not cancel native screenshot operation.", { cause }));
+    });
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {

@@ -347,7 +347,8 @@ export function observeHandshake(
       return { persistenceRootId: identity.persistenceRootId ?? null, pathSyntax: "posix" };
     case PathSyntax.WINDOWS:
       return { persistenceRootId: identity.persistenceRootId ?? null, pathSyntax: "windows" };
-    default:
+    case PathSyntax.UNSPECIFIED:
+    case undefined:
       throw new ContractError("The server did not report its path syntax.");
   }
 }

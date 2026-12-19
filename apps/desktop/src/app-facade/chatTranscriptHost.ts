@@ -94,7 +94,9 @@ export function createChatTranscriptModel(
     return item === undefined ? null : { kind: "live", item };
   });
   const selectScreenshotSource = Atom.fn<ChatScreenshotSourceSelection | null>()((selection, get) =>
-    Effect.sync(() => get.set(screenshotSourceSelection, selection)),
+    Effect.sync(() => {
+      get.set(screenshotSourceSelection, selection);
+    }),
   );
   const jumpRequest = Atom.make<Readonly<{ onReady(): void; onError(error: Error): void }> | null>(null);
   const jumpPending = Atom.make((get) => get(jumpRequest) !== null);
