@@ -1,16 +1,12 @@
 import { expect, it } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { NativeScreenshotFailure, NativeScreenshotSaveDestination } from "@app/native-bridge";
-import { create, encode } from "@app/server-api-contract";
-import {
-  ScreenshotFailureKind,
-  ScreenshotFailureSchema,
-} from "@app/server-api-contract/gen/kent/api/session/screenshot_pb";
+import type { NativeScreenshotSaveDestination } from "@app/native-bridge";
 import { appI18n } from "@/i18n";
 import { screenshotFileIdentity } from "@/test-support/api";
 import {
   expectedOriginalUrl,
+  expiredScreenshotBodyFailure,
   mountRemoteScreenshotSession,
   screenshotCaption as reportLabel,
   screenshotProofReply,
@@ -265,17 +261,7 @@ it.each(["live", "committed"] as const)(
     const fixture = await mountReport(state, undefined, { issueDistinctOriginalUrls: true });
     try {
       const { list, openOriginal, openDefault, requestedOriginals, originalUrl } = fixture;
-      const expired: NativeScreenshotFailure = {
-        kind: "server_failure",
-        status: 403,
-        body: Array.from(
-          encode(
-            ScreenshotFailureSchema,
-            create(ScreenshotFailureSchema, { kind: ScreenshotFailureKind.ACCESS_DENIED }),
-          ),
-        ),
-      };
-      openOriginal.mockRejectedValueOnce(expired);
+      openOriginal.mockRejectedValueOnce(expiredScreenshotBodyFailure());
       const user = userEvent.setup({ delay: null });
       const thumbnail = await within(list).findByRole("img", { name: "First" });
       await user.click(thumbnail);

@@ -10,6 +10,7 @@ export {
 } from "./fixture";
 export {
   expectedOriginalUrl,
+  expiredScreenshotBodyFailure,
   mountRemoteScreenshotSession,
   resizeScreenshotComposer,
   screenshotCaption,

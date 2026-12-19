@@ -2,6 +2,7 @@ import { vi } from "bun:test";
 import {
   createBrowserNativeBridge,
   createTauriNativeBridge,
+  type NativeScreenshotFailure,
   type NativeScreenshotProofRequest,
 } from "@app/native-bridge";
 import { create, decode, encode, type DescMessage, type Message } from "@app/server-api-contract";
@@ -12,6 +13,7 @@ import {
 import { ReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import {
   ScreenshotFailureKind,
+  ScreenshotFailureSchema,
   ScreenshotSourceKind,
   type ScreenshotSourceRequest,
 } from "@app/server-api-contract/gen/kent/api/session/screenshot_pb";
@@ -22,6 +24,15 @@ import { sessionWithPrompts } from "./fixture";
 const resolveSource = ReadService.method.resolveScreenshotSource;
 const remoteEndpoint = "ws://remote-kent.example.test:53082/rpc";
 const tunnelEndpoint = "ws://127.0.0.1:53082/rpc";
+const accessDenied = { kind: ScreenshotFailureKind.ACCESS_DENIED };
+
+export function expiredScreenshotBodyFailure(): NativeScreenshotFailure {
+  return {
+    kind: "server_failure",
+    status: 403,
+    body: Array.from(encode(ScreenshotFailureSchema, create(ScreenshotFailureSchema, accessDenied))),
+  };
+}
 
 type ScreenshotHandshakeFixture = Readonly<{
   syntax: "posix" | "windows";
@@ -70,7 +81,7 @@ export function screenshotProofReply(
             case: "error",
             value: {
               code: "screenshot_failure",
-              detail: { case: "screenshotFailure", value: { kind: ScreenshotFailureKind.ACCESS_DENIED } },
+              detail: { case: "screenshotFailure", value: accessDenied },
             },
           },
         }),
