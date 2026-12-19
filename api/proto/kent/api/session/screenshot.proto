@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package kent.api.session;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/empty.proto";
+import "kent/api/server/server.proto";
+import "kent/api/shared/foundation.proto";
+import "kent/api/shared/session_selector.proto";
+import "kent/api/shared/validation.proto";
+
+option go_package = "core/shared/protoapi/gen/kent/api/session;sessionpb";
+
+enum ScreenshotSourceKind {
+  SCREENSHOT_SOURCE_KIND_UNSPECIFIED = 0;
+  SCREENSHOT_SOURCE_KIND_THUMBNAIL = 1;
+  SCREENSHOT_SOURCE_KIND_ORIGINAL = 2;
+  SCREENSHOT_SOURCE_KIND_COPY = 3;
+  SCREENSHOT_SOURCE_KIND_LOCAL_ACCESS = 4;
+}
+
+enum ScreenshotFailureKind {
+  SCREENSHOT_FAILURE_KIND_UNSPECIFIED = 0;
+  SCREENSHOT_FAILURE_KIND_FILE_MISSING = 1;
+  SCREENSHOT_FAILURE_KIND_ACCESS_DENIED = 2;
+  SCREENSHOT_FAILURE_KIND_ROOT_UNAVAILABLE = 3;
+  SCREENSHOT_FAILURE_KIND_UNSUPPORTED_IMAGE = 4;
+  SCREENSHOT_FAILURE_KIND_LIMIT_EXCEEDED = 5;
+  SCREENSHOT_FAILURE_KIND_READ_FAILED = 6;
+  SCREENSHOT_FAILURE_KIND_OPERATION_UNAVAILABLE = 7;
+  SCREENSHOT_FAILURE_KIND_INVALID_METHOD = 8;
+  SCREENSHOT_FAILURE_KIND_NOT_LOCAL = 9;
+}
+
+message ScreenshotFailure {
+  ScreenshotFailureKind kind = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+}
+
+message ScreenshotSourceRequest {
+  kent.api.shared.SessionSelector session_id = 1 [(buf.validate.field).required = true];
+  string path = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  ScreenshotSourceKind kind = 3 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+}
+
+message ScreenshotBodySource {
+  string url = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
+message ScreenshotLocalProbe {
+  string socket_path = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string capability = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
+message ScreenshotSourceSuccess {
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    ScreenshotBodySource body_source = 1;
+    ScreenshotLocalProbe probe = 2;
+    google.protobuf.Empty unavailable = 3;
+  }
+}
+
+message ScreenshotError {
+  string code = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
+  ];
+  oneof detail {
+    kent.api.server.ServerNotReadyDetails server_not_ready = 2 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "server_not_ready"
+    }];
+    kent.api.shared.InternalFailureDetails internal_failure = 3 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "internal_failure"
+    }];
+    ScreenshotFailure screenshot_failure = 4 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "screenshot_failure"
+    }];
+  }
+}
+
+message ScreenshotSourceResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    ScreenshotSourceSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ScreenshotError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+message VerifyScreenshotLocalAccessRequest {
+  string capability = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
+message ScreenshotIdentityWordPair {
+  uint32 high = 1;
+  uint32 low = 2;
+}
+
+message ScreenshotFileIdentity {
+  ScreenshotIdentityWordPair device = 1 [(buf.validate.field).required = true];
+  ScreenshotIdentityWordPair inode = 2 [(buf.validate.field).required = true];
+}
+
+message VerifyScreenshotLocalAccessSuccess {
+  ScreenshotFileIdentity file_identity = 1 [(buf.validate.field).required = true];
+}
+
+message VerifyScreenshotLocalAccessResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    VerifyScreenshotLocalAccessSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ScreenshotError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}

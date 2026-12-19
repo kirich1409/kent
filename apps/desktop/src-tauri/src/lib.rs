@@ -14,6 +14,7 @@ mod clipboard;
 mod main_window;
 mod native_glass;
 mod output_files;
+mod screenshots;
 mod settings;
 mod speech;
 #[cfg(target_os = "linux")]
@@ -660,10 +661,17 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
         .manage(speech::SpeechState::default())
+        .manage(screenshots::ScreenshotState::default())
         .manage(main_window::State::default())
+        .register_asynchronous_uri_scheme_protocol(screenshots::SCHEME, screenshots::serve_original)
         .on_window_event(|window, event| {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Err(error) = screenshots::dispatch_file_drop(window, event) {
+                eprintln!("Deliver native dropped files: {error}");
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 speech::close_window(window);
+                screenshots::close_window(window);
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
                 }
@@ -672,6 +680,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 speech::close_window(&webview.window());
+                screenshots::close_window(&webview.window());
             }
         })
         .setup(|app| {
@@ -693,6 +702,18 @@ pub fn run() {
             main_window::complete_main_startup,
             main_window::main_window_ready,
             clipboard::paste_clipboard,
+            screenshots::read_screenshot_thumbnail,
+            screenshots::open_screenshot_original,
+            screenshots::release_screenshot_original,
+            screenshots::save_screenshot_copy,
+            screenshots::exchange_screenshot_local_proof,
+            screenshots::inspect_or_act_on_local_screenshot,
+            screenshots::cancel_screenshot_operation,
+            screenshots::begin_screenshot_draft,
+            screenshots::end_screenshot_draft,
+            screenshots::claim_screenshot_draft_offers,
+            screenshots::discard_screenshot_draft_offers,
+            screenshots::release_screenshot_draft_grants,
             #[cfg(target_os = "macos")]
             speech::macos::speech_start_microphone,
             #[cfg(target_os = "macos")]

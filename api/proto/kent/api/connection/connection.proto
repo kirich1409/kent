@@ -23,6 +23,12 @@ message HandshakeRequest {
   ];
 }
 
+enum PathSyntax {
+  PATH_SYNTAX_UNSPECIFIED = 0;
+  PATH_SYNTAX_POSIX = 1;
+  PATH_SYNTAX_WINDOWS = 2;
+}
+
 message ServerIdentity {
   string protocol_version = 1 [(buf.validate.field).string.min_len = 1];
   string server_id = 2 [(buf.validate.field).string.min_len = 1];
@@ -35,6 +41,7 @@ message ServerIdentity {
       expression: "this == this.trim()"
     }
   ];
+  PathSyntax path_syntax = 5 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
 }
 
 message HandshakeSuccess {

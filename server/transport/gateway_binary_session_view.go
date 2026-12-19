@@ -19,6 +19,7 @@ func registerSessionViewGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 	sessionService := sessionpb.File_kent_api_session_session_proto.Services().ByName("ReadService")
 	transcriptService := transcriptpb.File_kent_api_transcript_transcript_proto.Services().ByName("ReadService")
 	return errors.Join(
+		registerScreenshotGatewayBinaryBindings(bindings, sessionService),
 		registerViewedImageOriginalSource(bindings, sessionService),
 		registerSessionViewUnary(bindings, sessionService, "GetIdentityLocation",
 			func() *sessionpb.IdentityLocationRequest { return &sessionpb.IdentityLocationRequest{} },

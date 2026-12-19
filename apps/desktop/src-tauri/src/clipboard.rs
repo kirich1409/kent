@@ -2,23 +2,40 @@ use arboard::{Clipboard, Error};
 use image::{codecs::png::PngEncoder, ImageEncoder};
 use std::path::Path;
 
+use crate::screenshots::DraftOffer;
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClipboardPaste {
+    Empty,
+    Text {
+        text: String,
+    },
+    Image {
+        path: String,
+        offer: Option<DraftOffer>,
+    },
+}
+
 #[tauri::command]
-pub async fn paste_clipboard() -> Result<Option<String>, String> {
+pub async fn paste_clipboard() -> Result<ClipboardPaste, String> {
     tauri::async_runtime::spawn_blocking(read_clipboard)
         .await
         .map_err(|error| format!("Clipboard reader failed: {error}"))?
 }
 
-fn read_clipboard() -> Result<Option<String>, String> {
+fn read_clipboard() -> Result<ClipboardPaste, String> {
     let mut clipboard = Clipboard::new().map_err(|error| error.to_string())?;
     match clipboard.get_image() {
-        Ok(image) => return save_image(image).map(Some),
+        Ok(image) => {
+            return save_image(image).map(|path| ClipboardPaste::Image { path, offer: None })
+        }
         Err(Error::ContentNotAvailable) => {}
         Err(error) => return Err(format!("Read clipboard image failed: {error}")),
     }
     match clipboard.get_text() {
-        Ok(text) => Ok(Some(text)),
-        Err(Error::ContentNotAvailable) => Ok(None),
+        Ok(text) => Ok(ClipboardPaste::Text { text }),
+        Err(Error::ContentNotAvailable) => Ok(ClipboardPaste::Empty),
         Err(error) => Err(format!("Read clipboard text failed: {error}")),
     }
 }
