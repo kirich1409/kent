@@ -292,12 +292,14 @@ jobs:
       - name: Prepare Desktop web assets
         run: just build _desktop-web
       - name: Check Windows native Desktop
+        id: windows-native-check
         run: just _lint _desktop-native check
       - name: Test Windows Session screenshots
         env:
           JUST_VERBOSE: "1"
-        run: just test server -- -v -run '^TestSessionScreenshot' ./server/transport ./server/sessionview
+        run: just test server -- -v -run '^TestSessionScreenshot' ./server/transport ./server/sessionview ./server/startup
       - name: Test Windows native Desktop
+        if: ${{ !cancelled() && steps.windows-native-check.outcome == 'success' }}
         run: just _lint _desktop-native test
 
   desktop_bundle:

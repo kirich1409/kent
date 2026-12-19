@@ -488,76 +488,11 @@ func requireGatewaySessionAttachment(
 	}
 }
 
-func callGatewayDescriptor(
-	t *testing.T,
-	conn *websocket.Conn,
-	correlation string,
-	method protoreflect.MethodDescriptor,
-	request proto.Message,
-	result proto.Message,
-) {
-	t.Helper()
-	operation := sendGatewayDescriptor(t, conn, correlation, method, request)
-	response := receiveGatewayDescriptorResult(t, conn)
-	if response.Operation != operation.Name || response.GetCorrelation() != correlation {
-		t.Fatalf("%s result identity = %+v", operation.Name, response)
-	}
-	if err := protoapi.Unmarshal(response.Payload, result); err != nil {
-		t.Fatalf("unmarshal %s result: %v", operation.Name, err)
-	}
-	if err := protoapi.Validate(result); err != nil {
-		t.Fatalf("validate %s result: %v", operation.Name, err)
-	}
-}
-
-func receiveGatewayDescriptorResult(t *testing.T, conn *websocket.Conn) *sharedpb.Result {
-	t.Helper()
-	var responseFrame []byte
-	if err := websocket.Message.Receive(conn, &responseFrame); err != nil {
-		t.Fatalf("receive generated result: %v", err)
-	}
-	envelope, err := protoapi.DecodeEnvelope(responseFrame)
-	if err != nil {
-		t.Fatalf("decode result envelope: %v", err)
-	}
-	if failure := envelope.GetTransportFailure(); failure != nil {
-		t.Fatalf("transport failure: %+v", failure)
-	}
-	response := envelope.GetResult()
-	if response == nil {
-		t.Fatal("generated result is required")
-	}
-	return response
-}
-
-func sendGatewayDescriptor(t *testing.T, conn *websocket.Conn, correlation string, method protoreflect.MethodDescriptor, request proto.Message) protoapi.Operation {
-	t.Helper()
-	operation, err := protoapi.OperationFromDescriptor(method)
-	if err != nil {
-		t.Fatalf("operation descriptor: %v", err)
-	}
-	if err := protoapi.Validate(request); err != nil {
-		t.Fatalf("validate %s request: %v", operation.Name, err)
-	}
-	payload, err := protoapi.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal %s request: %v", operation.Name, err)
-	}
-	encoded, err := protoapi.EncodeEnvelope(&sharedpb.Envelope{
-		Frame: &sharedpb.Envelope_Call{Call: &sharedpb.Call{
-			Operation:   operation.Name,
-			Correlation: &correlation,
-			Payload:     payload,
-		}},
-	})
-	if err != nil {
-		t.Fatalf("encode %s call: %v", operation.Name, err)
-	}
-	if err := websocket.Message.Send(conn, encoded); err != nil {
-		t.Fatalf("send %s: %v", operation.Name, err)
-	}
-	return operation
-}
+var (
+	callGatewayDescriptor          = requestfixture.CallDescriptor
+	receiveGatewayDescriptorResult = requestfixture.ReceiveDescriptorResult
+	sendGatewayDescriptor          = requestfixture.SendDescriptor
+)
 
 func callGatewayDescriptorPayload(
 	t *testing.T,

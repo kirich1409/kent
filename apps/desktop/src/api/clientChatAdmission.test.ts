@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { fromJson } from "@bufbuild/protobuf";
-import { create } from "@app/server-api-contract";
+import { create, decode, encode, type DescMessage } from "@app/server-api-contract";
 import {
   ChatService,
   InputAcceptedSchema,
@@ -14,15 +14,16 @@ const sessionID = "123e4567-e89b-42d3-a456-426614174000";
 const queueItemID = pendingWorkItemIDFromProto("223e4567-e89b-42d3-a456-426614174000");
 const target = { kind: "session", projectID: "project-1", sessionID } as const;
 
-async function admit(disposition: number) {
+async function admit(disposition: number, text = "continue", lane: "steer" | "queue" = "steer") {
+  const method = ChatService.method[lane];
   const accepted = fromJson(InputAcceptedSchema, {
     queueItem: { id: queueItemID.toJSONValue() },
     disposition,
   });
   const transport = new FakeRpcTransport([
     {
-      descriptor: ChatService.method.steer,
-      result: create(ChatService.method.steer.output, {
+      descriptor: method,
+      result: create(method.output, {
         outcome: {
           case: "success",
           value: {
@@ -36,11 +37,14 @@ async function admit(disposition: number) {
       }),
     },
   ]);
-  return new ApiClient(transport, unexpectedProjectOverflow).chat.steer(
+  const result = await new ApiClient(transport, unexpectedProjectOverflow).chat[lane](
     target,
-    { kind: "text", text: "continue" },
+    { kind: "text", text },
     queueItemID,
   );
+  const [call] = transport.descriptorCalls;
+  if (call === undefined) throw new Error("Chat did not submit the RPC");
+  return { result, input: decode(method.input, encode<DescMessage>(method.input, call.request)) };
 }
 
 describe("Desktop Chat admission disposition", () => {
@@ -49,7 +53,7 @@ describe("Desktop Chat admission disposition", () => {
     [InputAdmissionDisposition.PENDING_STEER, "pending_steer"],
     [InputAdmissionDisposition.PENDING_QUEUE, "pending_queue"],
   ] as const)("decodes %s as %s", async (wireDisposition, disposition) => {
-    const result = await admit(wireDisposition);
+    const { result } = await admit(wireDisposition);
     expect(result.outcome).toMatchObject({ kind: "accepted", disposition, queueItemID });
   });
 
@@ -65,4 +69,14 @@ describe("Desktop Chat admission disposition", () => {
       expect(rejected).toBeInstanceOf(Error);
     },
   );
+
+  it.each([
+    ["steer", InputAdmissionDisposition.STARTED_TURN],
+    ["steer", InputAdmissionDisposition.PENDING_STEER],
+    ["queue", InputAdmissionDisposition.PENDING_QUEUE],
+  ] as const)("sends the screenshot path in the text arm of %s (%s)", async (lane, disposition) => {
+    const report = "Check /tmp/capture à.png\nCompare /tmp/capture après.webp";
+    const { input } = await admit(disposition, report, lane);
+    expect(input.activation.input).toEqual({ case: "text", value: report });
+  });
 });

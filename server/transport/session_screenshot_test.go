@@ -18,14 +18,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 
 	"core/internal/testharness/requestfixture"
+	"core/server/metadata"
 	"core/shared/protoapi"
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 
 	"golang.org/x/net/websocket"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -33,7 +35,7 @@ func TestSessionScreenshotOriginalThroughGateway(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
 	assertScreenshotWorkspace(t, fixture)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
-	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID, fixture.bindingA.WorkspaceID)
 
 	imagePath := filepath.Join(fixture.appCore.Config().WorkspaceRoot, "revision ó.png")
 	original := screenshotPNG(t)
@@ -54,7 +56,7 @@ func TestSessionScreenshotLargeThumbnailAndOriginal(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
 	assertScreenshotWorkspace(t, fixture)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
-	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID, fixture.bindingA.WorkspaceID)
 
 	filePath := filepath.Join(fixture.appCore.Config().WorkspaceRoot, "6K report.png")
 	const width, height = 6144, 3456
@@ -104,7 +106,7 @@ func TestSessionScreenshotFileAccess(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
 	assertScreenshotWorkspace(t, fixture)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
-	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID, fixture.bindingA.WorkspaceID)
 	root := fixture.appCore.Config().WorkspaceRoot
 	existingOutside := filepath.Join(fixture.workspaceB, "outside.png")
 	putScreenshot(t, existingOutside, screenshotPNG(t))
@@ -144,6 +146,140 @@ func TestSessionScreenshotFileAccess(t *testing.T) {
 			t.Fatalf("resolve directory: got %v, want a file or access refusal", got)
 		}
 	})
+}
+
+func TestSessionScreenshotPathBoundary(t *testing.T) {
+	fixture := newRoutePolicyFixture(t)
+	assertScreenshotWorkspace(t, fixture)
+	server := newScreenshotHTTPTestServer(t, fixture.gateway)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID, fixture.bindingA.WorkspaceID)
+	root := fixture.appCore.Config().WorkspaceRoot
+	inside := filepath.Join(root, "screenshot.png")
+	putScreenshot(t, inside, screenshotPNG(t))
+
+	if runtime.GOOS == "windows" {
+		for _, path := range []string{
+			`\\localhost\share\screenshot.png`,
+			`\\?\` + inside,
+			inside + `:hidden.png`,
+		} {
+			result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, path)
+			if got := result.GetError().GetScreenshotFailure().GetKind(); got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED {
+				t.Errorf("Resolve disallowed Windows path %q: got %v, want access denied", path, got)
+			}
+		}
+		return // The regular local drive path is exercised by OriginalThroughGateway.
+	}
+
+	link := filepath.Join(root, "alias.png")
+	if err := os.Symlink(filepath.Base(inside), link); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(fixture.workspaceB, "outside.png")
+	putScreenshot(t, outside, screenshotPNG(t))
+	externalLinks := map[string]string{
+		"outside.png":         outside,
+		"missing-outside.png": filepath.Join(fixture.workspaceB, "missing.png"),
+	}
+	for name, target := range externalLinks {
+		linkPath := filepath.Join(root, name)
+		if err := os.Symlink(target, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		result := resolveScreenshotOriginal(t, conn, fixture.ownSessionID, linkPath)
+		if got := result.GetError().GetScreenshotFailure().GetKind(); got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED {
+			t.Errorf("Resolve %s: got %v, want access denied", name, got)
+		}
+	}
+	source := requireScreenshotBodySource(t, resolveScreenshotOriginal(t, conn, fixture.ownSessionID, link))
+	response := fetchScreenshot(t, server, source)
+	defer func() { _ = response.Body.Close() }()
+	assertScreenshotHeaders(t, response)
+}
+
+func TestSessionScreenshotWorkspaceUnlink(t *testing.T) {
+	fixture := newRoutePolicyFixture(t)
+	store := fixture.appCore.MetadataStore()
+	projectID := fixture.bindingA.ProjectID
+	workspace, err := store.AttachWorkspaceToProject(t.Context(), projectID, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
+		SessionID: fixture.ownSessionID,
+		Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: workspace.WorkspaceID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(workspace.CanonicalRoot, "retained report.png")
+	original := screenshotPNG(t)
+	putScreenshot(t, filePath, original)
+	server := newScreenshotHTTPTestServer(t, fixture.gateway)
+	conn := attachScreenshotProject(t, server, projectID, fixture.bindingA.WorkspaceID)
+	sources := map[sessionpb.ScreenshotSourceKind]*sessionpb.ScreenshotBodySource{}
+	kinds := []sessionpb.ScreenshotSourceKind{
+		sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_THUMBNAIL,
+		sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_ORIGINAL,
+		sessionpb.ScreenshotSourceKind_SCREENSHOT_SOURCE_KIND_COPY,
+	}
+	for _, kind := range kinds {
+		t.Run("bound/"+kind.String(), func(t *testing.T) {
+			source := requireScreenshotBodySource(t, resolveScreenshot(t, conn, fixture.ownSessionID, filePath, kind))
+			response := fetchScreenshot(t, server, source)
+			defer func() { _ = response.Body.Close() }()
+			assertScreenshotHeaders(t, response)
+			sources[kind] = source
+		})
+	}
+
+	unlink := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService").Methods().ByName("UnlinkWorkspace")
+	var unlinked projectpb.UnlinkWorkspaceResult
+	callGatewayDescriptor(t, conn, "unlink-workspace", unlink, &projectpb.UnlinkWorkspaceRequest{
+		ProjectId: projectID,
+		Workspace: &projectpb.ProjectWorkspaceSelector{
+			Selector: &projectpb.ProjectWorkspaceSelector_WorkspaceId{WorkspaceId: workspace.WorkspaceID},
+		},
+	}, &unlinked)
+	if success := unlinked.GetSuccess(); success == nil || success.GetWorkspaceId() != workspace.WorkspaceID ||
+		len(success.GetBlockers()) != 0 {
+		t.Fatalf("unlink workspace through Gateway: %v", &unlinked)
+	}
+	if belongs, err := store.SessionBelongsToProject(t.Context(), fixture.ownSessionID, projectID); err != nil || !belongs {
+		t.Fatalf("retained Session membership: belongs=%v, err=%v", belongs, err)
+	}
+	if onDisk, err := os.ReadFile(filePath); err != nil || !bytes.Equal(onDisk, original) {
+		t.Fatalf("expected the original file to be retained: %v", err)
+	}
+
+	for _, kind := range kinds {
+		t.Run("unlinked/"+kind.String(), func(t *testing.T) {
+			result := resolveScreenshot(t, conn, fixture.ownSessionID, filePath, kind)
+			got := result.GetError().GetScreenshotFailure().GetKind()
+			if got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ROOT_UNAVAILABLE {
+				t.Errorf("Resolve after unlink: got %v, want root unavailable", got)
+			}
+			if source := sources[kind]; source != nil {
+				assertScreenshotBodyFailure(t, fetchScreenshot(t, server, source), http.StatusConflict,
+					sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ROOT_UNAVAILABLE)
+			}
+		})
+	}
+}
+
+func assertScreenshotBodyFailure(t *testing.T, response *http.Response, status int, kind sessionpb.ScreenshotFailureKind) {
+	t.Helper()
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != status || response.Header.Get("Content-Type") != "application/protobuf" {
+		t.Fatalf("screenshot refusal: status=%d type=%q", response.StatusCode, response.Header.Get("Content-Type"))
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failure sessionpb.ScreenshotFailure
+	if err := proto.Unmarshal(body, &failure); err != nil || failure.GetKind() != kind {
+		t.Fatalf("screenshot refusal: kind=%v decode=%v", failure.GetKind(), err)
+	}
 }
 
 func assertScreenshotWorkspace(t *testing.T, fixture routePolicyFixture) {
@@ -223,7 +359,7 @@ func assertScreenshotHeaders(t *testing.T, response *http.Response) {
 func TestSessionScreenshotResolveRejectsSessionOutsideAttachedProject(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
-	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID)
+	conn := attachScreenshotProject(t, server, fixture.bindingA.ProjectID, fixture.bindingA.WorkspaceID)
 	result := resolveScreenshotOriginal(t, conn, fixture.foreignSessionID, filepath.Join(fixture.workspaceB, "foreign.png"))
 	if got := result.GetError().GetScreenshotFailure().GetKind(); got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED {
 		t.Fatalf("expected access_denied for a Session outside the attached Project; got %v (code=%q)",
@@ -247,7 +383,7 @@ func TestSessionScreenshotBodyRejectsHead(t *testing.T) {
 func TestSessionScreenshotProofTransport(t *testing.T) {
 	fixture := newRoutePolicyFixture(t)
 	server := newScreenshotHTTPTestServer(t, fixture.gateway)
-	conn := dialScreenshotRPC(t, "tcp", screenshotHTTPAddress(t, server), ScreenshotProofSubprotocol)
+	conn := requestfixture.DialBinary(t, "tcp", screenshotHTTPAddress(t, server), ScreenshotProofSubprotocol)
 	got := screenshotProofFailure(t, conn)
 	if got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_NOT_LOCAL {
 		t.Fatalf("expected not_local from TCP with the proof subprotocol; got %v", got)
@@ -281,7 +417,7 @@ func TestSessionScreenshotProofRejectsUnknownCapabilityOnUnix(t *testing.T) {
 			t.Errorf("Unix HTTP listener: %v", err)
 		}
 	})
-	conn := dialScreenshotRPC(t, "unix", socket, ScreenshotProofSubprotocol)
+	conn := requestfixture.DialBinary(t, "unix", socket, ScreenshotProofSubprotocol)
 	got := screenshotProofFailure(t, conn)
 	if got != sessionpb.ScreenshotFailureKind_SCREENSHOT_FAILURE_KIND_ACCESS_DENIED {
 		t.Fatalf("expected access_denied from Unix proof with unknown capability; got %v", got)
@@ -331,12 +467,13 @@ func screenshotHTTPAddress(t *testing.T, server *httptest.Server) string {
 	return base.Host
 }
 
-func attachScreenshotProject(t *testing.T, server *httptest.Server, projectID string) *websocket.Conn {
+func attachScreenshotProject(t *testing.T, server *httptest.Server, projectID, workspaceID string) *websocket.Conn {
 	t.Helper()
-	conn := dialScreenshotRPC(t, "tcp", screenshotHTTPAddress(t, server))
+	conn := requestfixture.DialBinary(t, "tcp", screenshotHTTPAddress(t, server))
 	handshakeGateway(t, conn)
 	attached := attachGatewayProject(t, conn, "screenshot-project", &connectionpb.AttachProjectRequest{
 		ProjectId: projectID,
+		Workspace: &connectionpb.AttachProjectRequest_WorkspaceId{WorkspaceId: workspaceID},
 	})
 	if attached.GetSuccess() == nil {
 		t.Fatalf("attach Project: %v", attached.GetError())
@@ -358,31 +495,4 @@ func resolveScreenshot(t *testing.T, conn *websocket.Conn, sessionID, path strin
 		Kind:      kind,
 	}, result)
 	return result
-}
-
-func dialScreenshotRPC(t *testing.T, network, address string, protocols ...string) *websocket.Conn {
-	t.Helper()
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	raw, err := dialer.DialContext(t.Context(), network, address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = raw.Close() })
-	if err := raw.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	config, err := websocket.NewConfig("ws://localhost/rpc", "http://localhost")
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.Protocol = protocols
-	conn, err := websocket.NewClient(config, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if len(protocols) == 1 && (len(config.Protocol) != 1 || config.Protocol[0] != protocols[0]) {
-		t.Fatalf("negotiated protocols = %v", config.Protocol)
-	}
-	return conn
 }

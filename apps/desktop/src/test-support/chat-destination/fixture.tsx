@@ -2,7 +2,7 @@ import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/cha
 import { render } from "@testing-library/react";
 import { vi } from "bun:test";
 import { MotionConfig } from "motion/react";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -109,7 +109,12 @@ function renderDestination(
   {
     contextualContent,
     skipAnimations = true,
-  }: Readonly<{ contextualContent?: ReactNode; skipAnimations?: boolean }> = {},
+    Sidebar = TestChatSidebar,
+  }: Readonly<{
+    contextualContent?: ReactNode;
+    skipAnimations?: boolean;
+    Sidebar?: ChatSidebar | undefined;
+  }> = {},
 ) {
   const root = createRootRoute();
   const session = createRoute({
@@ -120,23 +125,31 @@ function renderDestination(
   const view = render(
     <RouterContextProvider router={router}>
       <TestAppProviders services={services} queryClient={client}>
-        <SidebarRootContext.Provider value={createTestSidebarController()}>
-          <SidebarShellContext.Provider value={createTestSidebarShell()}>
-            <SidebarRootOwner>
-              <ChatPromptPresenceProvider>
-                <MotionConfig skipAnimations={skipAnimations}>
-                  <ChatDestination opening={opening} navigation={navigation} />
-                  {contextualContent}
-                </MotionConfig>
-              </ChatPromptPresenceProvider>
-            </SidebarRootOwner>
-          </SidebarShellContext.Provider>
-        </SidebarRootContext.Provider>
+        <Sidebar>
+          <SidebarRootOwner>
+            <ChatPromptPresenceProvider>
+              <MotionConfig skipAnimations={skipAnimations}>
+                <ChatDestination opening={opening} navigation={navigation} />
+                {contextualContent}
+              </MotionConfig>
+            </ChatPromptPresenceProvider>
+          </SidebarRootOwner>
+        </Sidebar>
       </TestAppProviders>
     </RouterContextProvider>,
     { reactStrictMode: true },
   );
   return { unmount: view.unmount, container: view.container, router };
+}
+
+type ChatSidebar = ComponentType<Readonly<{ children: ReactNode }>>;
+
+function TestChatSidebar({ children }: Readonly<{ children: ReactNode }>) {
+  return (
+    <SidebarRootContext.Provider value={createTestSidebarController()}>
+      <SidebarShellContext.Provider value={createTestSidebarShell()}>{children}</SidebarShellContext.Provider>
+    </SidebarRootContext.Provider>
+  );
 }
 
 function sessionWithPrompts(
@@ -148,6 +161,7 @@ function sessionWithPrompts(
     routes?: readonly FakeRoute[];
     nativeBridge?: TestAppServices["nativeBridge"];
     endpoint?: string;
+    Sidebar?: ChatSidebar;
   }> = {},
 ) {
   const baseServices = createTestServices(
@@ -180,6 +194,7 @@ function sessionWithPrompts(
   const view = renderDestination(services, client, selected, {
     contextualContent,
     skipAnimations: supplied.skipAnimations ?? true,
+    Sidebar: supplied.Sidebar,
   });
   return { ...view, services, handlers, settings, pending, answer, client, response };
 }

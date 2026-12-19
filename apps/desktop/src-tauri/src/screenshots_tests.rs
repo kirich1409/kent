@@ -1,6 +1,8 @@
 use super::*;
+use crate::clipboard::{paste_image, ClipboardPaste};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
 use std::{
+    borrow::Cow,
     io::{BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpListener},
     thread::{self, JoinHandle},
@@ -384,8 +386,120 @@ fn drop_delivers_one_ordered_batch_with_offers_to_the_destination_window() {
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_draft_denied(result: Result<String, Failure>) {
+fn paste_png(
+    window: &WebviewWindow<MockRuntime>,
+    scope: Option<&DraftScope>,
+    pixels: &[u8; 8],
+) -> (tempfile::TempPath, Option<DraftOffer>) {
+    let paste = paste_image(
+        window,
+        scope,
+        arboard::ImageData {
+            width: 2,
+            height: 1,
+            bytes: Cow::Borrowed(pixels),
+        },
+    )
+    .unwrap();
+    let ClipboardPaste::Image { path, offer } = paste else {
+        panic!("pasting RGBA did not return a PNG path");
+    };
+    let path = tempfile::TempPath::try_from_path(path).unwrap();
+    assert!(path.is_absolute());
+    let decoded = image::open(&path).unwrap().into_rgba8();
+    assert_eq!(decoded.dimensions(), (2, 1));
+    assert_eq!(decoded.as_raw(), pixels);
+    (path, offer)
+}
+
+#[test]
+fn clipboard_image_without_an_editor_returns_the_png_path() {
+    let app = app();
+    let chat = window(&app, "chat-secondary");
+    let (_png, offer) = paste_png(&chat, None, &[12, 34, 56, 255, 78, 90, 12, 128]);
+    assert!(offer.is_none());
+}
+
+#[test]
+fn clipboard_offers_belong_to_the_window_and_editor_at_the_start_of_the_paste() {
+    let app = app();
+    let main = window(&app, "main");
+    let chat = window(&app, "chat-secondary");
+    let state = app.state::<ScreenshotState>();
+    let pixels_main = [254, 31, 4, 255, 9, 8, 7, 255];
+    let pixels_chat = [12, 34, 56, 255, 78, 90, 12, 128];
+
+    tauri::async_runtime::block_on(async {
+        let main_scope = require_success(begin_screenshot_draft(main.clone()).await);
+        let chat_scope = require_success(begin_screenshot_draft(chat.clone()).await);
+        let captured_main = state.draft_scope(main.label());
+        let captured_chat = state.draft_scope(chat.label());
+        let (png_main, main_offer) = paste_png(&main, captured_main.as_ref(), &pixels_main);
+        let (png_chat, chat_offer) = paste_png(&chat, captured_chat.as_ref(), &pixels_chat);
+        let main_offer = main_offer.expect("main editor receives its clipboard offer");
+        let chat_offer = chat_offer.expect("secondary editor receives its clipboard offer");
+        assert_ne!(main_offer, chat_offer);
+
+        assert_draft_denied(
+            claim_screenshot_draft_offers(
+                main.clone(),
+                main_scope.clone(),
+                vec![chat_offer.clone()],
+            )
+            .await,
+        );
+        for (window, scope, offer, png) in [
+            (&main, &main_scope, main_offer, png_main),
+            (&chat, &chat_scope, chat_offer, png_chat),
+        ] {
+            let source = |grant| {
+                Source::Draft(DraftFile {
+                    kind: DraftSourceKind::Draft,
+                    scope: scope.clone(),
+                    grant,
+                })
+            };
+            assert_draft_denied(
+                open_screenshot_original(
+                    window.clone(),
+                    "unclaimed-paste".to_owned(),
+                    source(offer.clone()),
+                )
+                .await,
+            );
+            let grants = require_success(
+                claim_screenshot_draft_offers(window.clone(), scope.clone(), vec![offer]).await,
+            );
+            let [grant]: [DraftGrant; 1] = grants.try_into().expect("one grant per paste");
+            let handle = require_success(
+                open_screenshot_original(window.clone(), "claimed-paste".to_owned(), source(grant))
+                    .await,
+            );
+            assert_original(
+                get_original(&app, window, &handle),
+                &std::fs::read(&png).unwrap(),
+            );
+        }
+
+        let new_scope = require_success(begin_screenshot_draft(chat.clone()).await);
+        assert_ne!(new_scope, chat_scope);
+        let (_png, stale_offer) = paste_png(&chat, captured_chat.as_ref(), &pixels_main);
+        if let Some(offer) = stale_offer {
+            assert_draft_denied(
+                claim_screenshot_draft_offers(chat.clone(), new_scope.clone(), vec![offer]).await,
+            );
+        }
+        let current = state.draft_scope(chat.label());
+        let (_png, fresh_offer) = paste_png(&chat, current.as_ref(), &pixels_chat);
+        let fresh_offer = fresh_offer.expect("another paste in the new editor can be claimed");
+        let grants = require_success(
+            claim_screenshot_draft_offers(chat, new_scope, vec![fresh_offer]).await,
+        );
+        assert_eq!(grants.len(), 1);
+    });
+}
+
+fn assert_draft_denied<T>(result: Result<T, Failure>) {
     let failure = match result {
         Ok(_) => panic!("revoked or unrelated draft grant served an original"),
         Err(failure) => failure,
@@ -394,4 +508,207 @@ fn assert_draft_denied(result: Result<String, Failure>) {
         serde_json::to_value(failure).unwrap(),
         serde_json::json!({ "kind": "draft_grant_unavailable" })
     );
+}
+
+#[test]
+fn an_unclaimed_clipboard_offer_expires_without_another_gesture() {
+    let app = app();
+    let chat = window(&app, "chat-secondary");
+    let state = app.state::<ScreenshotState>();
+    let pixels = [12, 34, 56, 255, 78, 90, 12, 128];
+    tauri::async_runtime::block_on(async {
+        let scope = require_success(begin_screenshot_draft(chat.clone()).await);
+        let captured = state.draft_scope(chat.label());
+        let (_first_png, first) = paste_png(&chat, captured.as_ref(), &pixels);
+        let (_second_png, second) = paste_png(&chat, captured.as_ref(), &pixels);
+        let first = first.expect("the first native paste received an offer");
+        let second = second.expect("the second native paste received an offer");
+        let grants = require_success(
+            claim_screenshot_draft_offers(chat.clone(), scope.clone(), vec![second]).await,
+        );
+        assert_eq!(grants.len(), 1);
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_draft_denied(claim_screenshot_draft_offers(chat, scope, vec![first]).await);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_cannot_confirm_a_server_screenshot_via_unix_proof() {
+    let app = app();
+    let main = window(&app, "main");
+    tauri::async_runtime::block_on(async {
+        let response = require_success(
+            exchange_screenshot_local_proof(
+                main,
+                "read-local-proof".to_owned(),
+                ProofRequest {
+                    socket_path: "/tmp/kent-999/kent/rpc/0000111122223333/rpc.sock".to_owned(),
+                    root_id: "0000111122223333".to_owned(),
+                    handshake_frame: vec![11],
+                    verify_frame: vec![21],
+                },
+            )
+            .await,
+        );
+        assert!(response.is_none());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn local_proof_exchanges_two_binary_frames_over_the_private_socket() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::tungstenite::{
+        handshake::server::{Request, Response},
+        Message,
+    };
+
+    let uid = rustix::process::getuid().as_raw();
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || std::env::temp_dir().join(format!("kent-{uid}")),
+            PathBuf::from,
+        );
+    let root_id = format!(
+        "{:016x}",
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+        .unwrap()
+    );
+    let parents = base.join("kent").join("rpc");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&parents)
+        .unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix(&root_id)
+        .rand_bytes(0)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parents)
+        .unwrap();
+    let socket_path = directory.path().join("rpc.sock");
+    let app = app();
+    let main = window(&app, "main");
+    tauri::async_runtime::block_on(async {
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        const SUBPROTOCOL: &str = "kent.screenshot-local-proof";
+        const HANDSHAKE: &[u8] = &[11, 12, 13];
+        const PROOF: &[u8] = &[21, 22, 23];
+        const HANDSHAKE_REPLY: &[u8] = &[31, 32, 33];
+        const PROOF_REPLY: &[u8] = &[41, 42, 43];
+
+        let peer = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |request: &Request, mut response: Response| {
+                    assert_eq!(request.uri().path(), "/rpc");
+                    assert_eq!(
+                        request.headers()[http::header::SEC_WEBSOCKET_PROTOCOL],
+                        SUBPROTOCOL
+                    );
+                    response.headers_mut().insert(
+                        http::header::SEC_WEBSOCKET_PROTOCOL,
+                        http::HeaderValue::from_static(SUBPROTOCOL),
+                    );
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            for (call, reply) in [(HANDSHAKE, HANDSHAKE_REPLY), (PROOF, PROOF_REPLY)] {
+                let Message::Binary(frame) = socket.next().await.unwrap().unwrap() else {
+                    panic!("expected binary proof exchange");
+                };
+                assert_eq!(frame.as_ref(), call);
+                socket.send(Message::binary(reply)).await.unwrap();
+            }
+        };
+        let exchange = async {
+            let response = require_success(
+                exchange_screenshot_local_proof(
+                    main,
+                    "read-local-proof".to_owned(),
+                    ProofRequest {
+                        socket_path: socket_path.to_str().unwrap().to_owned(),
+                        root_id,
+                        handshake_frame: HANDSHAKE.to_vec(),
+                        verify_frame: PROOF.to_vec(),
+                    },
+                )
+                .await,
+            )
+            .expect("reachable private listener");
+            assert_eq!(response.handshake_frame, HANDSHAKE_REPLY);
+            assert_eq!(response.verify_frame, PROOF_REPLY);
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(peer, exchange);
+        })
+        .await
+        .expect("local proof exchange completed");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn local_screenshot_check_refuses_another_file_at_the_confirmed_path() {
+    use std::os::unix::fs::MetadataExt;
+
+    let app = app();
+    let main = window(&app, "main");
+    let files = tempfile::tempdir().unwrap();
+    let original = files.path().join("revision.png");
+    let replacement = files.path().join("replacement.png");
+    std::fs::write(&original, fixture_png(64)).unwrap();
+    std::fs::write(&replacement, fixture_png(96)).unwrap();
+    let metadata = std::fs::metadata(&original).unwrap();
+    let words = |value: u64| IdentityWordPair {
+        high: u32::try_from(value >> 32).unwrap(),
+        low: u32::try_from(value & u64::from(u32::MAX)).unwrap(),
+    };
+    let source = || {
+        LocalSource::Verified(LocalFile {
+            path: original.to_str().unwrap().to_owned(),
+            identity: FileIdentity {
+                device: words(metadata.dev()),
+                inode: words(metadata.ino()),
+            },
+        })
+    };
+    tauri::async_runtime::block_on(async {
+        let confirmed = require_success(
+            inspect_or_act_on_local_screenshot(
+                main.clone(),
+                "confirm-image".to_owned(),
+                source(),
+                LocalAction::Check,
+            )
+            .await,
+        );
+        assert!(confirmed);
+        std::fs::rename(replacement, &original).unwrap();
+        let confirmed = require_success(
+            inspect_or_act_on_local_screenshot(
+                main,
+                "recheck-image".to_owned(),
+                source(),
+                LocalAction::Check,
+            )
+            .await,
+        );
+        assert!(!confirmed);
+    });
 }
