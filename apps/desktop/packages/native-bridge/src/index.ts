@@ -287,6 +287,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
 export function createTauriNativeBridge(platform: NativePlatform = "unknown"): NativeBridge {
   const capabilities = createTauriCapabilities(platform);
   const tauriWindowFocus = createTauriWindowFocusControls();
+  const nativeFileDropsEnabled = platform !== "windows";
   return {
     speech: createTauriSpeechBridge(),
     screenshots: createTauriScreenshotBridge(),
@@ -355,7 +356,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       focusChanges: tauriWindowFocus.focusChanges,
       fileDrops: (reportOverflow) =>
         nativeObservation(async (handler) => {
-          if (platform === "windows") return () => undefined;
+          if (!nativeFileDropsEnabled) return () => undefined;
           return getCurrentWebviewWindow().listen<readonly NativeDroppedFile[]>(
             droppedFilesEvent,
             (event) => {
@@ -373,7 +374,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     },
     dialogs: {
       async openWindow(options: NativeDialogWindowOptions): Promise<NativeDialogOpenResult> {
-        return openNativeDialogWindow(options);
+        return openNativeDialogWindow(options, nativeFileDropsEnabled);
       },
     },
   };

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{hash_map::Entry, HashMap};
+use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,19 @@ impl Drop for WindowOperation<'_> {
 }
 
 impl ScreenshotState {
+    pub(crate) fn draft_scope(&self, _window_label: &str) -> Option<DraftScope> {
+        None
+    }
+
+    pub(crate) fn offer_draft_file(
+        &self,
+        _window_label: &str,
+        _scope: Option<&DraftScope>,
+        _path: &Path,
+    ) -> Option<DraftOffer> {
+        None
+    }
+
     pub(crate) fn original_response(
         &self,
         _webview_label: &str,
@@ -335,16 +349,18 @@ pub fn dispatch_file_drop<R: Runtime>(
     event: &WindowEvent,
 ) -> tauri::Result<()> {
     if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+        let state = window.state::<ScreenshotState>();
+        let label = window.label();
+        let scope = state.draft_scope(label);
         let payload = paths
             .iter()
             .cloned()
-            .map(|path| DroppedFile { path, offer: None })
+            .map(|path| {
+                let offer = state.offer_draft_file(label, scope.as_ref(), &path);
+                DroppedFile { path, offer }
+            })
             .collect::<Vec<_>>();
-        window.emit_to(
-            EventTarget::webview_window(window.label()),
-            DROPPED_FILES,
-            payload,
-        )?;
+        window.emit_to(EventTarget::webview_window(label), DROPPED_FILES, payload)?;
     }
     Ok(())
 }
