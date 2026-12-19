@@ -224,6 +224,7 @@ func serveGatewayRemoteTestHandshake(ctx context.Context, conn rpcwire.Conn, fra
 				ProtocolVersion: protocol.Version,
 				ServerId:        "server-1",
 				Pid:             1,
+				PathSyntax:      connectionpb.PathSyntax_PATH_SYNTAX_POSIX,
 			}},
 		},
 	}

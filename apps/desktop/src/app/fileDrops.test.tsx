@@ -7,13 +7,14 @@ import * as Stream from "effect/Stream";
 
 import { createTestServices, startupRoutes } from "@/test-support/app-services";
 import { AppProviders } from "./AppProviders";
+import type { NativeDroppedFile } from "@app/native-bridge";
 
 describe("window file drops", () => {
   it.each([true, false])(
     "inserts absolute paths at the input selection and updates React state (focused=%s)",
     async (focused) => {
       const services = createTestServices(startupRoutes);
-      let drop: ((paths: readonly string[]) => void) | undefined;
+      let drop: ((files: readonly NativeDroppedFile[]) => void) | undefined;
       vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
         Stream.callback((queue) =>
           Effect.sync(() => {
@@ -52,7 +53,7 @@ describe("window file drops", () => {
       if (focused) input.focus();
       input.setSelectionRange(7, 14);
       await act(async () => {
-        drop?.(["/tmp/my image.png"]);
+        drop?.(droppedFiles("/tmp/my image.png"));
       });
       await waitFor(() => {
         expect(input.value).toBe("before /tmp/my image.png after");
@@ -67,7 +68,7 @@ describe("window file drops", () => {
 
   it("ignores drops with several editable inputs and no focused editable input", async () => {
     const services = createTestServices(startupRoutes);
-    let drop: ((paths: readonly string[]) => void) | undefined;
+    let drop: ((files: readonly NativeDroppedFile[]) => void) | undefined;
     vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
       Stream.callback((queue) =>
         Effect.sync(() => {
@@ -91,19 +92,19 @@ describe("window file drops", () => {
     });
     const textarea = screen.getAllByRole<HTMLTextAreaElement>("textbox")[0];
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByRole("button").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByLabelText("read only").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     screen.getByLabelText("numeric").focus();
     await act(async () => {
-      drop?.(["/tmp/image.png"]);
+      drop?.(droppedFiles("/tmp/image.png"));
     });
     expect(textarea?.value).toBe("unchanged");
     expect(screen.getByLabelText("read only")).toHaveValue("locked");
@@ -246,7 +247,7 @@ function showField(field: HTMLElement): void {
 
 async function mountDropFields(children: ReactNode) {
   const services = createTestServices(startupRoutes);
-  let receive: ((paths: readonly string[]) => void) | undefined;
+  let receive: ((files: readonly NativeDroppedFile[]) => void) | undefined;
   vi.spyOn(services.nativeBridge.window, "fileDrops").mockReturnValue(
     Stream.callback((queue) =>
       Effect.sync(() => {
@@ -262,8 +263,12 @@ async function mountDropFields(children: ReactNode) {
   });
   return (paths: readonly string[]) => {
     if (receive === undefined) throw new Error("Missing drop observation");
-    receive(paths);
+    receive(droppedFiles(...paths));
   };
+}
+
+function droppedFiles(...paths: string[]): readonly NativeDroppedFile[] {
+  return paths.map((path) => ({ path, offer: null }));
 }
 
 function installBrowserSetRangeText(input: HTMLTextAreaElement): void {

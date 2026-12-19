@@ -13,6 +13,10 @@ import { ChatComposerSurface } from "./ChatComposerSurface";
 import { useChatComposer, target } from "./chatComposerTestFixture";
 import { installChatStorageFixture } from "./chatStorageFixture";
 
+type ClipboardPaste = Awaited<
+  ReturnType<NonNullable<ReturnType<typeof createTestServices>["nativeBridge"]["clipboard"]["paste"]>>
+>;
+
 let restoreStorage: (() => void) | undefined;
 beforeEach(() => {
   restoreStorage = installChatStorageFixture();
@@ -22,7 +26,7 @@ afterEach(() => {
   restoreStorage = undefined;
 });
 
-function clipboardServices(paste: () => Promise<string | null>) {
+function clipboardServices(paste: () => Promise<ClipboardPaste>) {
   const services = createTestServices([]);
   return {
     ...services,
@@ -33,10 +37,14 @@ function clipboardServices(paste: () => Promise<string | null>) {
   };
 }
 
+function clipboardImage(path: string): ClipboardPaste {
+  return { kind: "image", path, offer: null };
+}
+
 it.each(["macos", "windows", "linux", "menu"] as const)(
   "pastes through the Chat composer using %s input",
   async (platform) => {
-    const paste = vi.fn(async () => "/tmp/kent-clipboard-image.png");
+    const paste = vi.fn(async () => clipboardImage("/tmp/kent-clipboard-image.png"));
     const services = clipboardServices(paste);
     vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue(
       transcriptSource(() => ({ close: () => undefined })),
@@ -86,7 +94,7 @@ it.each(["macos", "windows", "linux", "menu"] as const)(
 );
 
 it("replaces the selected composer text with the clipboard image path", async () => {
-  const services = clipboardServices(async () => "/tmp/kent-clipboard-image.png");
+  const services = clipboardServices(async () => clipboardImage("/tmp/kent-clipboard-image.png"));
   const { result } = renderHook(() => useChatClipboard(), { wrapper: composerWrapper(services) });
   const input = document.createElement("textarea");
   document.body.append(input);
@@ -107,7 +115,9 @@ it("replaces the selected composer text with the clipboard image path", async ()
 it.each(["plain text\nsecond line", null])(
   "pastes text or leaves an empty clipboard unchanged: %j",
   async (content) => {
-    const services = clipboardServices(async () => content);
+    const services = clipboardServices(async () =>
+      content === null ? { kind: "empty" } : { kind: "text", text: content },
+    );
     const { result } = renderHook(() => useChatClipboard(), { wrapper: composerWrapper(services) });
     const input = document.createElement("textarea");
     document.body.append(input);
@@ -125,7 +135,7 @@ it.each(["plain text\nsecond line", null])(
 );
 
 it("admits one pending paste and does not insert into a departed composer", async () => {
-  const read = deferred<string | null>();
+  const read = deferred<ClipboardPaste>();
   const paste = vi.fn(async () => read.promise);
   const services = clipboardServices(paste);
   const { result } = renderHook(() => useChatClipboard(), { wrapper: composerWrapper(services) });
@@ -143,7 +153,7 @@ it("admits one pending paste and does not insert into a departed composer", asyn
   });
   input.remove();
   await act(async () => {
-    read.resolve("/tmp/image.png");
+    read.resolve(clipboardImage("/tmp/image.png"));
   });
   await waitFor(() => {
     expect(result.current.pending).toBe(false);

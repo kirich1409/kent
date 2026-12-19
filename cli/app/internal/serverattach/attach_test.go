@@ -233,6 +233,7 @@ func serveWorkspaceConnectionSetup(ctx context.Context, conn rpcwire.Conn, frame
 				ProtocolVersion: protocol.Version,
 				ServerId:        "server-1",
 				Pid:             1,
+				PathSyntax:      connectionpb.PathSyntax_PATH_SYNTAX_POSIX,
 			}
 			if rootID != "" {
 				identity.PersistenceRootId = &rootID

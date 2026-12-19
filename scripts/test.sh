@@ -5,13 +5,6 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-case "$(uname -s)" in
-MINGW* | MSYS* | CYGWIN*)
-	echo "Local test tooling has not been built for Windows." >&2
-	exit 2
-	;;
-esac
-
 usage() {
 	cat <<'USAGE'
 Usage: just test [server|desktop|integration|docs|mobile|tui|rust] [--timeout SECONDS] [--workers COUNT] [--inherit-env] [--dom|--plain] [-- TOOL-ARGS...]
@@ -76,6 +69,15 @@ while [ "$#" -gt 0 ]; do
 		;;
 	esac
 done
+
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*)
+	if [ "$target" != server ]; then
+		echo "Only the server test target is supported on Windows." >&2
+		exit 2
+	fi
+	;;
+esac
 
 if [ "$desktop_environment" != all ] && [ "$target" != desktop ]; then
 	echo "--dom and --plain require the desktop target" >&2

@@ -293,6 +293,12 @@ jobs:
         run: just build _desktop-web
       - name: Check Windows native Desktop
         run: just _lint _desktop-native check
+      - name: Test Windows Session screenshots
+        env:
+          JUST_VERBOSE: "1"
+        run: just test server -- -v -run '^TestSessionScreenshot' ./server/transport ./server/sessionview
+      - name: Test Windows native Desktop
+        run: just _lint _desktop-native test
 
   desktop_bundle:
     # Catch desktop packaging breakage (bundling, AppImage/deb generation, updater
@@ -349,3 +355,5 @@ jobs:
       # ($RUNNER_TEMP); the signed debug artifacts are discarded.
       - name: Build desktop bundle (unsigned, debug)
         run: just build _desktop-ci-debug "$RUNNER_TEMP/ci-updater.key"
+      - name: Test Linux native Desktop
+        run: just _lint _desktop-native test
