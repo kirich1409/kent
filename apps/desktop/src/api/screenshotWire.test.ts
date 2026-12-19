@@ -5,7 +5,7 @@ import {
 } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import { expect, it } from "bun:test";
-import { handshakeResult, screenshotFileIdentity as fileIdentity } from "@/test-support/api/rpcFrames";
+import { handshakeResult, screenshotFileIdentity as fileIdentity } from "@/test-support/api";
 
 import { completeDescriptorResponse, decodeDescriptorResponse } from "./descriptorRpc";
 import { ContractError, TransportError } from "./errors";

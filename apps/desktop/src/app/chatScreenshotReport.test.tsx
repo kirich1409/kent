@@ -365,7 +365,8 @@ it.each(
     });
     const [original] = fixture.requestedOriginals();
     if (original === undefined) throw new Error("Missing server original request");
-    expect(decoded).toContain(original.path);
+    const acceptedPaths: readonly string[] = decoded;
+    expect(acceptedPaths).toContain(original.path);
     expect(original.sessionId?.value).toEqual({ case: "sessionId", value: target.sessionID });
     await waitFor(() => {
       expect(new Set(fixture.requestedThumbnails().map(({ path }) => path))).toEqual(
@@ -398,7 +399,7 @@ it.each(
     try {
       const { list, requestedCopies: copyRequests, selectSaveDestination, saveCopy } = fixture;
       const dialog = deferred<NativeScreenshotSaveDestination>();
-      const copyResolution = deferred<void>();
+      const copyResolution = deferred<null>();
       selectSaveDestination.mockReturnValueOnce(dialog.promise);
       fixture.holdCopyResolution(copyResolution.promise);
       const user = userEvent.setup({ delay: null });
@@ -429,7 +430,7 @@ it.each(
         });
         expect(saveCopy).not.toHaveBeenCalled();
         await act(async () => {
-          copyResolution.resolve();
+          copyResolution.resolve(null);
         });
         await waitFor(() => {
           expect(saveCopy).toHaveBeenCalledTimes(1);

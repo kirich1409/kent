@@ -51,11 +51,11 @@ export function screenshotProofReply(
 ) {
   const handshake = ConnectionService.method.handshake;
   const verify = ReadService.method.verifyScreenshotLocalAccess;
-  const handshakeFrame = captureBinaryReply(request.handshakeFrame, (peer) =>
+  const handshakeFrame = captureBinaryReply(request.handshakeFrame, (peer) => {
     binaryAck(peer, 0, handshake, {
       result: screenshotHandshakeResult({ syntax: "posix", rootId: request.rootId }),
-    }),
-  );
+    });
+  });
   const verifyFrame = captureBinaryReply(request.verifyFrame, (peer) => {
     if (reply === "invalid-result") {
       binaryAckUnvalidated(peer, 0, verify, {
@@ -81,7 +81,6 @@ function captureBinaryReply(
   respond({
     sent: [Uint8Array.from(frame)],
     receive: (result) => {
-      if (typeof result === "string") throw new Error("Expected a binary screenshot proof response");
       frames.push(Array.from(new Uint8Array(result)));
     },
   });
@@ -142,7 +141,7 @@ export function mountRemoteScreenshotSession(
     .fn(native.inspectOrActOnLocalScreenshot)
     .mockResolvedValue({ kind: "unconfirmed" });
   const failures = new Map<string, ScreenshotFailureKind>();
-  let pendingCopy: Promise<void> | null = null;
+  let pendingCopy: Promise<null> | null = null;
   const bridge = {
     ...base,
     screenshots: {
@@ -242,7 +241,7 @@ export function mountRemoteScreenshotSession(
     inspectOrActLocally,
     originalUrl: (path: string) => bodyUrl(ScreenshotSourceKind.ORIGINAL, path, endpoint),
     copyUrl: (path: string) => bodyUrl(ScreenshotSourceKind.COPY, path, endpoint),
-    holdCopyResolution: (reply: Promise<void>) => {
+    holdCopyResolution: (reply: Promise<null>) => {
       pendingCopy = reply;
     },
     writeText,

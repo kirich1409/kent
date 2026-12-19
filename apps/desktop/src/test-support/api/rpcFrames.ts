@@ -40,7 +40,7 @@ export const screenshotFileIdentity = {
 export function binaryAck<Method extends DescMethod>(
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>,
   sentIndex: number,
   method: Method,
@@ -63,7 +63,7 @@ export function binaryAck<Method extends DescMethod>(
 export function binaryAckUnvalidated<Method extends DescMethod>(
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>,
   sentIndex: number,
   method: Method,
@@ -92,7 +92,7 @@ function writeBinaryAck({
 }: Readonly<{
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];
-    receive(data: string | ArrayBuffer): void;
+    receive(data: ArrayBuffer): void;
   }>;
   sentIndex: number;
   operation: string;
